@@ -40,6 +40,11 @@ export class UnifiedOverlayManager {
         sandbox: true,
         webSecurity: true,
         allowRunningInsecureContent: false,
+        // Trusted first-party overlay UI: drop the spellchecker (avoids the
+        // in-memory hunspell dictionary and Chromium's dictionary download) and
+        // WebGL (unused — the only canvas here is 2D). Footprint + privacy.
+        spellcheck: false,
+        webgl: false,
         partition: partitionSetting,
         additionalArguments: [`--app-window-id=${appWindowId}`, `--is-private=${isPrivate}`],
         transparent: true,
