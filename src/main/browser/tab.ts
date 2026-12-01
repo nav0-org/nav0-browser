@@ -242,6 +242,8 @@ export class Tab {
     | null = null;
   private isSuspended = false;
   private isPinned = false;
+  // Mute belongs to the tab, not to one webContents: see setMuted().
+  private isMuted = false;
   private lastActivatedAt: Date = new Date();
   private pageStartTime: number | null = null;
   private activeTimeAccumulator = 0;
@@ -407,6 +409,8 @@ export class Tab {
     this.webContentsViewInstance.webContents.setWebRTCIPHandlingPolicy(
       'default_public_interface_only'
     );
+    // A muted tab stays muted in its new view.
+    if (this.isMuted) this.webContentsViewInstance.webContents.setAudioMuted(true);
     // User agent is set at the session level by SettingsEnforcer.applyUserAgent()
     // this.webContentsViewInstance.webContents.openDevTools({mode : 'detach'});
     this.registerPdfHandler();
@@ -1751,6 +1755,25 @@ export class Tab {
 
   setPinned(pinned: boolean): void {
     this.isPinned = pinned;
+  }
+
+  getIsMuted(): boolean {
+    return this.isMuted;
+  }
+
+  // The tab keeps its mute when its webContents is replaced (moving between a
+  // built-in page and a site, waking from hibernation): initWebContentsView()
+  // applies it to each new view, so the strip's muted mark never lies.
+  setMuted(muted: boolean): void {
+    if (this._destroyed) return;
+    this.isMuted = muted;
+    this.getLiveWebContents()?.setAudioMuted(muted);
+    this.parentAppWindow
+      .getBrowserWindowInstance()
+      ?.webContents.send(MainToRendererEventsForBrowserIPC.TAB_MUTED_CHANGED, {
+        id: this.id,
+        isMuted: muted,
+      });
   }
 
   getLastActivatedAt(): Date {

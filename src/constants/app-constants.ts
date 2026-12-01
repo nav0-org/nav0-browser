@@ -261,6 +261,7 @@ export abstract class MainToRendererEventsForBrowserIPC {
   public static readonly URL_AUTOCOMPLETE_RESULT_FORWARDED =
     'browser:url-autocomplete-result-forwarded';
   public static readonly TAB_LOADING_CHANGED = 'browser:tab-loading-changed';
+  public static readonly TAB_MUTED_CHANGED = 'browser:tab-muted-changed';
   public static readonly TAB_PINNED = 'browser:tab-pinned';
   public static readonly TAB_UNPINNED = 'browser:tab-unpinned';
   public static readonly TABS_REORDERED = 'browser:tabs-reordered';

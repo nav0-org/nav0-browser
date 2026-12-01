@@ -359,6 +359,30 @@ body.is-private .tab.active {
   }
 }
 
+/* Muted: a 14 px volume-x after the favicon, in the tab's own text colour
+   ("Muted" on hover). A muted tab makes room for it: 82 px is the 72 px
+   minimum plus the mark and its gap, so the close button still fits on
+   hover; a muted pinned tab is 56 px, keeping its 10 px sides. */
+.tab-muted {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+}
+
+.tab.muted {
+  min-width: 82px;
+}
+
+.tab.pinned.muted {
+  min-width: 56px;
+  width: 56px;
+  max-width: 56px;
+  flex-basis: 56px;
+}
+
 /* The font's own line height keeps the title centred; the inherited 1.5
    sits it slightly high in the borderless inactive tabs. */
 .tab-title {

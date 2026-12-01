@@ -25,6 +25,7 @@ export class Tab {
   public isReaderModeEligible = false;
   public isReaderModeActive = false;
   public isPinned = false;
+  public isMuted = false;
   // The last load failed (the error page is showing). Set after the failure's
   // own handleUrlChange(); cleared by the next one.
   public loadFailed = false;
@@ -209,6 +210,15 @@ export class Tab {
     if (this.tabElement) {
       this.tabElement.classList.remove('active');
     }
+  }
+
+  // The muted mark sits after the favicon; it says "Muted" on hover.
+  setMuted(isMuted: boolean): void {
+    this.isMuted = isMuted;
+    if (!this.tabElement) return;
+    this.tabElement.classList.toggle('muted', isMuted);
+    const indicator = this.tabElement.querySelector('.tab-muted') as HTMLElement | null;
+    if (indicator) indicator.hidden = !isMuted;
   }
 
   pinTab(): void {

@@ -397,6 +397,10 @@ export class BrowserTabManager {
       }
     });
 
+    window.BrowserAPI.onTabMutedChanged((data: { id: string; isMuted: boolean }) => {
+      this.getTabById(data.id)?.setMuted(data.isMuted);
+    });
+
     window.BrowserAPI.onTabFaviconUpdated((data: { id: string; faviconUrl: string | null }) => {
       const tab = this.getTabById(data.id);
       if (data.faviconUrl) tab?.updateTabFavicon(data.faviconUrl);
