@@ -193,6 +193,8 @@ body.is-private .private-window-identifier {
 }
 
 .tabs-container {
+  /* The tabs' offsetParent: tab-drag.ts measures their places from it. */
+  position: relative;
   display: flex;
   flex: 1;
   align-items: flex-end;
@@ -260,7 +262,8 @@ body.is-private .tab-scroll-btn:hover {
   cursor: pointer;
   transition:
     background-color var(--dur-fast),
-    color var(--dur-fast);
+    color var(--dur-fast),
+    transform var(--dur-med);
   white-space: nowrap;
   color: var(--n-text-2);
   position: relative;
@@ -404,6 +407,57 @@ body.is-private .tab .tab-close {
 
 body.is-private .tab.active .tab-close {
   color: var(--n-text-3);
+}
+
+/* === Dragging tabs (tab-drag.ts) =========================
+   The dragged tab follows the pointer above the others
+   (--tab-drag-offset), opaque so the tabs it passes don't
+   show through; they slide out of its way from where they
+   were drawn (--tab-shift, then back to 0 over --dur-med).
+   Out of the strip it waits, dimmed, in its old place. */
+.tabs-dragging .tab:not(.active):hover {
+  background-color: transparent;
+}
+
+.tabs-dragging .tab:hover .tab-close {
+  display: none;
+}
+
+.tabs-dragging .tab.tab-dragging:not(.active) {
+  background-color: var(--n-strip);
+}
+
+body.is-private .tabs-dragging .tab.tab-dragging:not(.active) {
+  background-color: var(--n-private-strip);
+}
+
+.tab.tab-dragging {
+  z-index: 1;
+  transform: translateX(var(--tab-drag-offset, 0));
+  transition: none;
+}
+
+.tab.tab-dragging::after {
+  display: none;
+}
+
+.tab.tab-shift {
+  transform: translateX(var(--tab-shift, 0));
+  transition: none;
+}
+
+.tab.tab-drag-detached {
+  opacity: 0.4;
+}
+
+/* Where a tab dragged over from another window would drop: an accent
+   edge, as in ⌘O. */
+.tab.tab-drop-before {
+  box-shadow: inset 2px 0 0 0 var(--n-accent);
+}
+
+.tab.tab-drop-after {
+  box-shadow: inset -2px 0 0 0 var(--n-accent);
 }
 
 /* "+" new-tab button — flush block at the far right of the strip */

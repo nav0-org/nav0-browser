@@ -27,3 +27,5 @@ declare const OVERLAY_PRELOAD_WEBPACK_ENTRY: string;
 
 declare const DISPLAY_CAPTURE_PICKER_WEBPACK_ENTRY: string;
 declare const DISPLAY_CAPTURE_PICKER_PRELOAD_WEBPACK_ENTRY: string;
+
+declare const TAB_DRAG_PREVIEW_WEBPACK_ENTRY: string;

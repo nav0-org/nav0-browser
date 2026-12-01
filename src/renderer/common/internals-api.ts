@@ -154,6 +154,21 @@ declare global {
         targetWindowId: string
       ) => Promise<{ success: boolean }>;
       reorderTabs: (windowId: string, orderedIds: string[]) => Promise<{ success: boolean }>;
+      tabDragStart: (
+        appWindowId: string,
+        tabId: string,
+        info: {
+          width: number;
+          height: number;
+          grabX: number;
+          grabY: number;
+          windowGrabX: number;
+          windowGrabY: number;
+        }
+      ) => void;
+      tabDragMove: (appWindowId: string, tabId: string, detached: boolean) => void;
+      tabDragEnd: (appWindowId: string, tabId: string, drop: boolean) => void;
+      reportTabDropIndex: (appWindowId: string, index: number) => void;
       getAboutInfo: () => Promise<{
         appVersion: string;
         isPackaged: boolean;
@@ -312,6 +327,8 @@ declare global {
       onTabPinned: (callback: (data: { id: string }) => void) => void;
       onTabUnpinned: (callback: (data: { id: string }) => void) => void;
       onTabsReordered: (callback: (data: { order: string[] }) => void) => void;
+      onTabDragHover: (callback: (data: { x: number; isPinned: boolean }) => void) => void;
+      onTabDragLeave: (callback: () => void) => void;
       onFullScreenChanged: (callback: (data: { isFullScreen: boolean }) => void) => void;
       onOverlayVisibilityChanged: (
         callback: (data: { type: string; visible: boolean; returnFocus?: boolean }) => void

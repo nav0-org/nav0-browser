@@ -423,6 +423,36 @@ export function init() {
         orderedIds
       );
     },
+    // A tab dragged out of the strip (see TabDragManager): main shows it
+    // following the pointer and finds the window it's over.
+    tabDragStart: (
+      appWindowId: string,
+      tabId: string,
+      info: {
+        width: number;
+        height: number;
+        grabX: number;
+        grabY: number;
+        windowGrabX: number;
+        windowGrabY: number;
+      }
+    ) => {
+      ipcRenderer.send(RendererToMainEventsForBrowserIPC.TAB_DRAG_START, appWindowId, tabId, info);
+    },
+    tabDragMove: (appWindowId: string, tabId: string, detached: boolean) => {
+      ipcRenderer.send(
+        RendererToMainEventsForBrowserIPC.TAB_DRAG_MOVE,
+        appWindowId,
+        tabId,
+        detached
+      );
+    },
+    tabDragEnd: (appWindowId: string, tabId: string, drop: boolean) => {
+      ipcRenderer.send(RendererToMainEventsForBrowserIPC.TAB_DRAG_END, appWindowId, tabId, drop);
+    },
+    reportTabDropIndex: (appWindowId: string, index: number) => {
+      ipcRenderer.send(RendererToMainEventsForBrowserIPC.TAB_DROP_INDEX, appWindowId, index);
+    },
     showFindInPage: async (appWindowId: string) => {
       return ipcRenderer.send(RendererToMainEventsForBrowserIPC.SHOW_FIND_IN_PAGE, appWindowId);
     },
@@ -756,6 +786,14 @@ export function init() {
       ipcRenderer.on(MainToRendererEventsForBrowserIPC.TABS_REORDERED, (_event, data) =>
         callback(data)
       );
+    },
+    onTabDragHover: (callback: (data: { x: number; isPinned: boolean }) => void) => {
+      ipcRenderer.on(MainToRendererEventsForBrowserIPC.TAB_DRAG_HOVER, (_event, data) =>
+        callback(data)
+      );
+    },
+    onTabDragLeave: (callback: () => void) => {
+      ipcRenderer.on(MainToRendererEventsForBrowserIPC.TAB_DRAG_LEAVE, () => callback());
     },
     onFullScreenChanged: (callback: (data: { isFullScreen: boolean }) => void) => {
       ipcRenderer.on(MainToRendererEventsForBrowserIPC.FULLSCREEN_CHANGED, (_event, data) =>

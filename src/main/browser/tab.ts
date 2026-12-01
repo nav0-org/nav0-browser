@@ -252,6 +252,9 @@ export class Tab {
   // which leaves the tab spinner running forever. After this long we hide the spinner.
   private loadingTimeoutTimer: ReturnType<typeof setTimeout> | null = null;
   private static readonly LOADING_TIMEOUT_MS = 60_000;
+  // The spinner as last sent to the chrome: a page that never stops loading
+  // loses it after LOADING_TIMEOUT_MS while webContents.isLoading() stays true.
+  private shownLoading = false;
 
   constructor(
     parentAppWindow: AppWindow,
@@ -1677,6 +1680,7 @@ export class Tab {
   }
 
   private sendLoadingState(isLoading: boolean): void {
+    this.shownLoading = isLoading;
     this.parentAppWindow
       .getBrowserWindowInstance()
       ?.webContents.send(MainToRendererEventsForBrowserIPC.TAB_LOADING_CHANGED, {
@@ -1751,6 +1755,35 @@ export class Tab {
 
   setPinned(pinned: boolean): void {
     this.isPinned = pinned;
+  }
+
+  // The tab moves to another window with its page running (AppWindow.adoptTab()).
+  // A built-in page's preload took its window's id when it loaded, and the
+  // page acts on its window by that id (opening a tab, closing itself), so it
+  // loads again in a view made for the new window. A site's page stays as it
+  // is: nothing in it knows its window.
+  setParentAppWindow(appWindow: AppWindow): void {
+    this.parentAppWindow = appWindow;
+    if (this.isSuspended || !this.webContentsViewInstance || !this.isBuiltInPage()) return;
+    // loadURL() makes a new view when the preload changes.
+    this.preloadScript = null;
+    this.loadURL(this.url === '' ? InAppUrls.NEW_TAB : this.url);
+  }
+
+  // Tells the chrome of the window the tab has just moved into what the old
+  // window's showed for it: the title, the address with its bookmark and
+  // security state (or the failed load), Back and Forward, the spinner and
+  // reader mode. NEW_TAB_CREATED has given it the favicon.
+  syncWithChrome(): void {
+    this.sendTitleUpdate();
+    if (this.loadFailed) {
+      this.sendNavigationFailed(this.url);
+    } else {
+      this.sendTabUrlUpdate(this.url);
+    }
+    this.sendLoadingState(this.shownLoading);
+    this.sendReaderModeAvailability();
+    if (this.readerMode.isActive) this.sendReaderModeStateChanged();
   }
 
   getLastActivatedAt(): Date {

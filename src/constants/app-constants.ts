@@ -152,6 +152,11 @@ export abstract class RendererToMainEventsForBrowserIPC {
   public static readonly FETCH_ALL_WINDOWS_TABS = 'browser:fetch-all-windows-tabs';
   public static readonly MOVE_TAB_TO_WINDOW = 'browser:move-tab-to-window';
   public static readonly REORDER_TABS = 'browser:reorder-tabs';
+  // A tab dragged in the strip, out of it or onto another window's (TabDragManager)
+  public static readonly TAB_DRAG_START = 'browser:tab-drag-start';
+  public static readonly TAB_DRAG_MOVE = 'browser:tab-drag-move';
+  public static readonly TAB_DRAG_END = 'browser:tab-drag-end';
+  public static readonly TAB_DROP_INDEX = 'browser:tab-drop-index';
   public static readonly CREATE_NEW_APP_WINDOW = 'browser:create-new-app-window';
   public static readonly CREATE_NEW_PRIVATE_APP_WINDOW = 'browser:create-new-private-app-window';
   public static readonly EXECUTE_JAVASCRIPT = 'browser:execute-javascript';
@@ -264,6 +269,9 @@ export abstract class MainToRendererEventsForBrowserIPC {
   public static readonly TAB_PINNED = 'browser:tab-pinned';
   public static readonly TAB_UNPINNED = 'browser:tab-unpinned';
   public static readonly TABS_REORDERED = 'browser:tabs-reordered';
+  // Another window's tab dragged over this window's strip, and away again
+  public static readonly TAB_DRAG_HOVER = 'browser:tab-drag-hover';
+  public static readonly TAB_DRAG_LEAVE = 'browser:tab-drag-leave';
   public static readonly FULLSCREEN_CHANGED = 'browser:fullscreen-changed';
   public static readonly OVERLAY_VISIBILITY_CHANGED = 'browser:overlay-visibility-changed';
   public static readonly FOCUS_URL_BAR = 'browser:focus-url-bar';

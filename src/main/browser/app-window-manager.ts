@@ -6,7 +6,7 @@ import {
   PartitionNames,
 } from '../../constants/app-constants';
 import { AppMenuManager } from './app-menu-manager';
-import { AppWindow, PermissionPromptData } from './app-window';
+import { AppWindow, AppWindowOptions, PermissionPromptData } from './app-window';
 import { app, dialog, ipcMain, Menu } from 'electron';
 import { Tab } from './tab';
 import { DatabaseManager } from '../database/database-manager';
@@ -16,6 +16,7 @@ import { SearchEngine } from '../web/search-engine';
 import { BrowserSettings, DEFAULT_BROWSER_SETTINGS } from '../../types/settings-types';
 import { PermissionManager, PermissionRequest } from './permission-manager';
 import { NotificationManager } from './notification-manager';
+import { TabDragManager } from './tab-drag-manager';
 import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
@@ -23,6 +24,10 @@ import crypto from 'crypto';
 export abstract class AppWindowManager {
   private static windows: Map<string, AppWindow>;
   private static activeWindowId: string | null;
+  // Window ids, the most recently focused first: the stacking order as far as
+  // Electron lets us know it (a tab dropped where windows overlap goes to the
+  // one in front).
+  private static focusOrder: string[] = [];
   private static readonly MAX_CLOSED_WINDOWS = 3;
   private static closedTabs: ClosedTabRecord[] = [];
   private static readonly MAX_CLOSED_TABS = 10;
@@ -104,6 +109,7 @@ export abstract class AppWindowManager {
     // DOMContentLoaded) cannot race ahead of handler registration while this
     // method awaits session restoration or window readiness below.
     AppWindowManager.initIPCHandlers();
+    TabDragManager.init();
 
     if (options?.skipDefaultStartup) {
       // Caller (CLI launcher) will create the requested window itself.
@@ -154,9 +160,10 @@ export abstract class AppWindowManager {
     }
   }
 
-  static createWindow(isPrivate = false): AppWindow {
-    const window = new AppWindow(isPrivate, DatabaseManager.getDatabase(isPrivate));
+  static createWindow(isPrivate = false, options: AppWindowOptions = {}): AppWindow {
+    const window = new AppWindow(isPrivate, DatabaseManager.getDatabase(isPrivate), options);
     AppWindowManager.windows.set(window.id, window);
+    AppWindowManager.noteFocused(window.id);
     AppWindowManager.activateWindow(window.id);
 
     // Record tabs when the native window close event fires (OS close button, Alt+F4, etc.)
@@ -164,6 +171,7 @@ export abstract class AppWindowManager {
     if (browserWindow) {
       browserWindow.on('focus', () => {
         AppWindowManager.setActiveWindowId(window.id);
+        AppWindowManager.noteFocused(window.id);
       });
       browserWindow.on('close', () => {
         AppWindowManager.recordWindowTabs(window);
@@ -175,6 +183,7 @@ export abstract class AppWindowManager {
       });
       browserWindow.on('closed', () => {
         AppWindowManager.windows.delete(window.id);
+        AppWindowManager.focusOrder = AppWindowManager.focusOrder.filter((id) => id !== window.id);
         if (AppWindowManager.activeWindowId === window.id) {
           AppWindowManager.activeWindowId = null;
         }
@@ -182,6 +191,54 @@ export abstract class AppWindowManager {
     }
 
     return window;
+  }
+
+  private static noteFocused(id: string): void {
+    AppWindowManager.focusOrder = [id, ...AppWindowManager.focusOrder.filter((w) => w !== id)];
+  }
+
+  // The open windows, the most recently focused first.
+  static getWindowsByRecentFocus(): AppWindow[] {
+    return AppWindowManager.focusOrder
+      .map((id) => AppWindowManager.windows.get(id))
+      .filter((w): w is AppWindow => !!w);
+  }
+
+  // Moves a tab to another window with its page running: history, scroll
+  // position, form input and playing media carry over, nothing reloads. At
+  // index in the target's strip, or at the end. Never between private and
+  // normal windows (separate sessions), nor out of private windows at all.
+  static async moveTabToWindow(
+    source: AppWindow,
+    tabId: string,
+    target: AppWindow,
+    index?: number
+  ): Promise<boolean> {
+    if (source === target || source.isPrivate || target.isPrivate) return false;
+    if (!target.getBrowserWindowInstance()) return false;
+    const tab = source.detachTab(tabId);
+    if (!tab) return false;
+    await target.adoptTab(tab, index);
+    const bw = target.getBrowserWindowInstance();
+    if (bw?.isMinimized()) bw.restore();
+    AppWindowManager.activateWindow(target.id);
+    return true;
+  }
+
+  // Moves a tab, page and all, into a new window: at bounds (a tab dragged
+  // out of its window), or filling the screen like any window. The tab stays
+  // where it is until the new window is ready for it. Not for the only tab of
+  // a window (it's alone already) or a private window's.
+  static moveTabToNewWindow(
+    source: AppWindow,
+    tabId: string,
+    bounds?: Electron.Rectangle
+  ): AppWindow | null {
+    if (source.isPrivate || source.getTabCount() < 2 || !source.getTabById(tabId)) return null;
+    return AppWindowManager.createWindow(false, {
+      bounds,
+      firstTab: () => source.detachTab(tabId),
+    });
   }
 
   private static startHibernationChecker(): void {
@@ -780,17 +837,8 @@ export abstract class AppWindowManager {
         if (sourceWindow.isPrivate || targetWindow.isPrivate) return { success: false };
         if (sourceWindowId === targetWindowId) return { success: false };
 
-        const tab = sourceWindow.getTabs().find((t) => t.getId() === tabId);
-        if (!tab) return { success: false };
-
-        const url = tab.getUrl();
-        const closedRecord = sourceWindow.closeTab(tabId, true);
-        if (closedRecord) {
-          AppWindowManager.recordClosedTab(closedRecord);
-        }
-        await targetWindow.createTab(url, true);
-        AppWindowManager.activateWindow(targetWindow.id);
-        return { success: true };
+        const success = await AppWindowManager.moveTabToWindow(sourceWindow, tabId, targetWindow);
+        return { success };
       }
     );
 
@@ -1389,23 +1437,14 @@ export abstract class AppWindowManager {
             (w) => w.id !== window.id && !w.isPrivate
           );
 
+          // The page moves with the tab, running (see moveTabToWindow()).
           const moveSubmenu: Electron.MenuItemConstructorOptions[] = [
             {
               label: 'New Window',
-              click: async () => {
-                const url = tab.getUrl();
-                const closedRecord = window.closeTab(tabId, true);
-                if (closedRecord) {
-                  AppWindowManager.recordClosedTab(closedRecord);
-                }
-                const newWindow = AppWindowManager.createWindow();
-                await newWindow.whenReady();
-                // Navigate the default tab to the moved tab's URL
-                const defaultTabs = newWindow.getTabs();
-                if (defaultTabs.length > 0) {
-                  defaultTabs[0].navigate(url);
-                }
-                AppWindowManager.activateWindow(newWindow.id);
+              // The only tab of a window is in a window of its own already.
+              enabled: window.getTabCount() > 1,
+              click: () => {
+                AppWindowManager.moveTabToNewWindow(window, tabId);
               },
             },
           ];
@@ -1420,14 +1459,8 @@ export abstract class AppWindowManager {
                 : `Window ${index + 1}`;
               moveSubmenu.push({
                 label,
-                click: async () => {
-                  const url = tab.getUrl();
-                  const closedRecord = window.closeTab(tabId, true);
-                  if (closedRecord) {
-                    AppWindowManager.recordClosedTab(closedRecord);
-                  }
-                  await targetWindow.createTab(url, true);
-                  AppWindowManager.activateWindow(targetWindow.id);
+                click: () => {
+                  AppWindowManager.moveTabToWindow(window, tabId, targetWindow);
                 },
               });
             }
