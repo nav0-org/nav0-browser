@@ -153,7 +153,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       if (data.downloadId.endsWith(fileName)) {
         info.receivedBytes = data.receivedBytes;
         info.totalBytes = data.totalBytes;
-        updateProgressBar(fileName, data.receivedBytes, data.totalBytes);
+        updateRowProgress(fileName);
         matched = true;
         break;
       }
@@ -170,7 +170,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             dbRecordId: '',
             state: 'progressing',
           });
-          updateProgressBar(fileName, data.receivedBytes, data.totalBytes);
+          updateRowProgress(fileName);
           break;
         }
       }
@@ -178,26 +178,32 @@ document.addEventListener('DOMContentLoaded', async () => {
   });
 
   window.BrowserAPI.onDownloadCompleted((data) => {
+    const info = activeDownloads.get(data.fileName);
     activeDownloads.delete(data.fileName);
-    removeProgressBar(data.fileName);
     if (data.state === 'cancelled') {
-      const row = downloadsListElement.querySelector(
-        `[data-file-name="${CSS.escape(data.fileName)}"]`
-      );
-      if (row) row.remove();
+      findRow(data.fileName)?.closest('.download-item-wrapper')?.remove();
+      return;
     }
+    // Draw the row finished: host · path, its size, no bar. Like the main
+    // process, fill in a size the server never sent from the bytes received.
+    const item = findItem(data.fileName);
+    if (item && data.state === 'completed') {
+      item.status = 'completed';
+      if (!item.fileSize && info) item.fileSize = info.receivedBytes;
+    }
+    rebuildRow(data.fileName);
   });
 
   window.BrowserAPI.onDownloadPaused((data) => {
     const info = activeDownloads.get(data.fileName);
     if (info) info.state = 'paused';
-    setRowPaused(data.fileName);
+    setRowPaused(data.fileName, true);
   });
 
   window.BrowserAPI.onDownloadResumed((data) => {
     const info = activeDownloads.get(data.fileName);
     if (info) info.state = 'progressing';
-    setRowResumed(data.fileName);
+    setRowPaused(data.fileName, false);
   });
 });
 
@@ -501,197 +507,235 @@ const updateStorageGauge = (): void => {
 // Download items rendering
 // ---------------------------------------------------------------------------
 
-const appendDownloadItems = (items: DownloadRecord[]): void => {
-  items.forEach((item) => {
-    const displayType = getDisplayType(item);
+// A download that is running or paused: its bytes so far and its total (0
+// when the server didn't send one). A download running in this session has
+// live numbers; one paused in an earlier session has what the database kept.
+interface LiveProgress {
+  receivedBytes: number;
+  totalBytes: number;
+  paused: boolean;
+}
 
-    const wrapper = document.createElement('div');
-    wrapper.className = 'download-item-wrapper';
-    wrapper.dataset.fileType = displayType;
-    wrapper.dataset.recordId = item.id;
+const getLiveProgress = (item: DownloadRecord): LiveProgress | null => {
+  const info = activeDownloads.get(item.fileName);
+  if (info) {
+    return {
+      receivedBytes: info.receivedBytes,
+      totalBytes: info.totalBytes,
+      paused: info.state === 'paused',
+    };
+  }
+  if (item.status === 'paused') {
+    return { receivedBytes: item.receivedBytes, totalBytes: item.fileSize, paused: true };
+  }
+  return null;
+};
 
-    const downloadItem = document.createElement('div');
-    downloadItem.className = 'list-row download-item';
-    downloadItem.dataset.fileName = item.fileName;
-    downloadItem.dataset.recordId = item.id;
+// Rounded down, so 100% only shows once every byte is in.
+const progressPercent = ({ receivedBytes, totalBytes }: LiveProgress): number =>
+  totalBytes > 0 ? Math.min(100, Math.floor((receivedBytes / totalBytes) * 100)) : 0;
 
-    const activeInfo = activeDownloads.get(item.fileName);
-    const isActive = !!activeInfo;
-    const isPausedFromDb = !isActive && item.status === 'paused';
-    const isPaused = isActive ? activeInfo.state === 'paused' : isPausedFromDb;
+// formatFileSize gives '' for nothing; the readout says "0 B".
+const formatBytes = (bytes: number): string => FormatUtils.formatFileSize(bytes) || '0 B';
 
-    if (isActive || isPausedFromDb) {
-      downloadItem.classList.add('downloading');
-      if (isPaused) downloadItem.classList.add('paused');
-    }
+// The head of a running or paused row's meta line: "45% · 2.6 GB of 5.7 GB",
+// "Paused · 20.1 MB of 2.8 GB", or only the bytes so far when the total is
+// unknown. It lives in the name column, so its changing width never moves
+// the badge and size columns every row shares (DESIGN.md §4.2).
+const formatProgressReadout = (live: LiveProgress): string => {
+  const { receivedBytes, totalBytes, paused } = live;
+  let amount = '';
+  if (totalBytes > 0) {
+    amount = `${formatBytes(receivedBytes)} of ${formatBytes(totalBytes)}`;
+  } else if (receivedBytes > 0) {
+    amount = formatBytes(receivedBytes);
+  }
+  let lead = '';
+  if (paused) lead = 'Paused';
+  else if (totalBytes > 0) lead = `${progressPercent(live)}%`;
+  return [lead, amount].filter(Boolean).join(' · ') || 'Starting…';
+};
 
-    const iconName = getFileIcon(item.fileExtension);
-    const sourceHost = extractHostname(item.url);
+// The fill's width; an unknown total gets the sliding 30% bar instead.
+const progressBarWidth = (live: LiveProgress): string =>
+  live.totalBytes > 0 ? `${progressPercent(live)}%` : '30%';
 
-    // Progress values
-    const pct =
-      isActive && activeInfo.totalBytes > 0
-        ? Math.round((activeInfo.receivedBytes / activeInfo.totalBytes) * 100)
-        : 0;
+const pauseResumeIconHtml = (paused: boolean): string =>
+  `<i data-lucide="${paused ? 'play' : 'pause'}" width="14" height="14"></i>`;
 
-    // Size display
-    let sizeText = '';
-    if (isActive && activeInfo.totalBytes > 0) {
-      sizeText = `${FormatUtils.formatFileSize(activeInfo.receivedBytes)} / ${FormatUtils.formatFileSize(activeInfo.totalBytes)}`;
-    } else if (isActive && activeInfo.totalBytes === 0) {
-      sizeText =
-        activeInfo.receivedBytes > 0 ? FormatUtils.formatFileSize(activeInfo.receivedBytes) : '';
-    } else if (item.fileSize > 0) {
-      sizeText = FormatUtils.formatFileSize(item.fileSize);
-    }
+const findRow = (fileName: string): HTMLElement | null =>
+  downloadsListElement.querySelector(`.download-item[data-file-name="${CSS.escape(fileName)}"]`);
 
-    // Status pill — paused / progress. Completed downloads don't get a
-    // pill: the row presence itself implies completion, and the redundant
-    // "complete" label adds visual noise.
-    let statusHtml = '';
-    if (isPaused) {
-      statusHtml =
-        '<span class="download-status paused"><i data-lucide="pause" width="10" height="10"></i> paused</span>';
-    } else if (isActive) {
-      const pctLabel = activeInfo.totalBytes > 0 ? `${pct}%` : '…';
-      statusHtml = `<span class="download-status in-progress"><i data-lucide="arrow-down" width="10" height="10"></i> <span class="pct-num">${pctLabel}</span></span>`;
-    }
+const findItem = (fileName: string): DownloadRecord | undefined =>
+  allLoadedItems.find((d) => d.fileName === fileName);
 
-    // Action buttons
-    let actionsHtml = '';
-    if (isActive) {
-      const downloadId = activeInfo.downloadId;
-      if (isPaused) {
-        actionsHtml = `
-          <button class="list-row-action resume-btn" data-download-id="${escapeHtml(downloadId)}" title="Resume">
-            <i data-lucide="play" width="14" height="14"></i>
-          </button>`;
-      } else {
-        actionsHtml = `
-          <button class="list-row-action pause-btn" data-download-id="${escapeHtml(downloadId)}" title="Pause">
-            <i data-lucide="pause" width="14" height="14"></i>
-          </button>`;
-      }
-      actionsHtml += `
-        <button class="list-row-action cancel-btn" data-download-id="${escapeHtml(downloadId)}" title="Cancel">
-          <i data-lucide="x" width="14" height="14"></i>
-        </button>`;
-    } else if (isPausedFromDb) {
-      actionsHtml = `
-        <button class="list-row-action resume-db-btn" data-record-id="${item.id}" title="Resume">
-          <i data-lucide="play" width="14" height="14"></i>
-        </button>
-        <button class="list-row-action remove-btn delete-button" title="Remove">
-          <i data-lucide="x" width="14" height="14"></i>
-        </button>`;
-    } else {
-      actionsHtml = `
-        <button class="list-row-action remove-btn delete-button" title="Remove">
-          <i data-lucide="x" width="14" height="14"></i>
-        </button>`;
-    }
+// One row and the wrapper its detail panel opens in. A running or paused
+// download keeps every column a finished one has: the badge, and the size
+// column holding the file's total size. Only the meta line changes, to the
+// progress readout and the host, and a progress bar sits on a second line.
+const buildDownloadRow = (item: DownloadRecord): HTMLElement => {
+  const displayType = getDisplayType(item);
+  const live = getLiveProgress(item);
+  const isActive = activeDownloads.has(item.fileName);
 
-    // Progress bar for active downloads — .download-progress is a second
-    // grid row under the 54 px row (CSS). The fill colour comes from CSS
-    // (accent, grey on a .paused row); only its width is set here.
-    let progressHtml = '';
-    if (isActive) {
-      const hasTotal = activeInfo.totalBytes > 0;
-      const barWidth = hasTotal ? `${pct}%` : '30%';
-      const indeterminateClass = hasTotal ? '' : ' indeterminate';
-      progressHtml = `
-        <div class="download-progress${indeterminateClass}">
-          <div class="download-progress-bar">
-            <div class="download-progress-fill" style="width: ${barWidth}"></div>
-          </div>
-        </div>`;
-    }
+  const wrapper = document.createElement('div');
+  wrapper.className = 'download-item-wrapper';
+  wrapper.dataset.fileType = displayType;
+  wrapper.dataset.recordId = item.id;
 
-    // Meta line — source host (grey) · file path. Falls back gracefully.
-    const metaParts: string[] = [];
-    if (sourceHost) metaParts.push(`<span class="meta-host">${escapeHtml(sourceHost)}</span>`);
-    if (item.fileLocation) {
-      if (sourceHost) metaParts.push('<span class="dot">·</span>');
-      metaParts.push(`<span class="meta-path">${escapeHtml(item.fileLocation)}</span>`);
-    }
+  const downloadItem = document.createElement('div');
+  downloadItem.className = 'list-row download-item';
+  downloadItem.dataset.fileName = item.fileName;
+  downloadItem.dataset.recordId = item.id;
+  if (live) {
+    downloadItem.classList.add('downloading');
+    if (live.paused) downloadItem.classList.add('paused');
+  }
 
-    downloadItem.innerHTML = `
-      <span class="list-row-lead">${FormatUtils.formatTime(item.createdDate)}</span>
-      <span class="list-row-well">
-        <i data-lucide="${iconName}" width="16" height="16"></i>
-      </span>
-      <div class="list-row-content">
-        <span class="list-row-title" title="${escapeHtml(item.fileName)}">${escapeHtml(item.fileName)}</span>
-        <div class="list-row-meta download-meta">${metaParts.join('')}</div>
-      </div>
-      <span class="badge"><i data-lucide="${TYPE_ICONS[displayType] || TYPE_ICONS.other}" width="12" height="12"></i>${displayType}</span>
-      <div class="download-state">
-        ${statusHtml}
-        <span class="download-size">${sizeText}</span>
-      </div>
-      <div class="list-row-actions download-actions">${actionsHtml}</div>
-      ${progressHtml}
-    `;
+  const iconName = getFileIcon(item.fileExtension);
+  const sourceHost = extractHostname(item.url);
+  const sizeText = FormatUtils.formatFileSize(live ? live.totalBytes : item.fileSize);
 
-    // Row click → toggle detail panel (only for completed downloads)
-    downloadItem.addEventListener('click', (e) => {
-      if ((e.target as HTMLElement).closest('.list-row-action')) return;
-      if (activeDownloads.has(item.fileName) || item.status === 'paused') return;
-      toggleDetailPanel(item, wrapper, sourceHost);
-    });
+  // Meta line: "readout · host" while the file downloads, "host · path"
+  // once it's done.
+  const metaParts: string[] = [];
+  if (live) {
+    metaParts.push(
+      `<span class="download-readout">${escapeHtml(formatProgressReadout(live))}</span>`
+    );
+  }
+  if (sourceHost) metaParts.push(`<span class="meta-host">${escapeHtml(sourceHost)}</span>`);
+  if (!live && item.fileLocation) {
+    metaParts.push(`<span class="meta-path">${escapeHtml(item.fileLocation)}</span>`);
+  }
 
-    // Pause button
-    downloadItem.querySelector('.pause-btn')?.addEventListener('click', (e) => {
-      e.stopPropagation();
-      const downloadId = (e.currentTarget as HTMLElement).dataset.downloadId;
-      window.BrowserAPI.pauseDownload(downloadId, window.BrowserAPI.appWindowId);
-    });
+  // Action buttons. A running download has one pause/resume button, which
+  // asks activeDownloads which it is when clicked.
+  let actionsHtml = '';
+  if (isActive && live) {
+    actionsHtml = `
+      <button class="list-row-action pause-resume-btn" title="${live.paused ? 'Resume' : 'Pause'}">
+        ${pauseResumeIconHtml(live.paused)}
+      </button>
+      <button class="list-row-action cancel-btn" title="Cancel">
+        <i data-lucide="x" width="14" height="14"></i>
+      </button>`;
+  } else if (live) {
+    actionsHtml = `
+      <button class="list-row-action resume-db-btn" data-record-id="${item.id}" title="Resume">
+        <i data-lucide="play" width="14" height="14"></i>
+      </button>
+      <button class="list-row-action remove-btn delete-button" title="Remove">
+        <i data-lucide="x" width="14" height="14"></i>
+      </button>`;
+  } else {
+    actionsHtml = `
+      <button class="list-row-action remove-btn delete-button" title="Remove">
+        <i data-lucide="x" width="14" height="14"></i>
+      </button>`;
+  }
 
-    // Resume button (in-session)
-    downloadItem.querySelector('.resume-btn')?.addEventListener('click', (e) => {
-      e.stopPropagation();
-      const downloadId = (e.currentTarget as HTMLElement).dataset.downloadId;
-      window.BrowserAPI.resumeDownload(downloadId, window.BrowserAPI.appWindowId);
-    });
+  // Progress bar — .download-progress is a second grid row under the 54 px
+  // row (CSS). The fill colour comes from CSS (accent, grey on a .paused
+  // row); only its width is set here.
+  let progressHtml = '';
+  if (live) {
+    const indeterminateClass = live.totalBytes > 0 ? '' : ' indeterminate';
+    progressHtml = `
+      <div class="download-progress${indeterminateClass}">
+        <div class="download-progress-bar">
+          <div class="download-progress-fill" style="width: ${progressBarWidth(live)}"></div>
+        </div>
+      </div>`;
+  }
 
-    // Resume button (cross-session, from DB)
-    downloadItem.querySelector('.resume-db-btn')?.addEventListener('click', (e) => {
-      e.stopPropagation();
-      const recordId = (e.currentTarget as HTMLElement).dataset.recordId;
-      window.BrowserAPI.resumeDownload(recordId, window.BrowserAPI.appWindowId);
-    });
+  downloadItem.innerHTML = `
+    <span class="list-row-lead">${FormatUtils.formatTime(item.createdDate)}</span>
+    <span class="list-row-well">
+      <i data-lucide="${iconName}" width="16" height="16"></i>
+    </span>
+    <div class="list-row-content">
+      <span class="list-row-title" title="${escapeHtml(item.fileName)}">${escapeHtml(item.fileName)}</span>
+      <div class="list-row-meta download-meta">${metaParts.join('<span class="dot">·</span>')}</div>
+    </div>
+    <span class="badge"><i data-lucide="${TYPE_ICONS[displayType] || TYPE_ICONS.other}" width="12" height="12"></i>${displayType}</span>
+    <span class="download-size">${sizeText}</span>
+    <div class="list-row-actions download-actions">${actionsHtml}</div>
+    ${progressHtml}
+  `;
 
-    // Cancel button
-    downloadItem.querySelector('.cancel-btn')?.addEventListener('click', (e) => {
-      e.stopPropagation();
-      const downloadId = (e.currentTarget as HTMLElement).dataset.downloadId;
-      window.BrowserAPI.cancelDownload(downloadId, window.BrowserAPI.appWindowId);
-    });
-
-    // Delete button (for completed or paused-from-db downloads)
-    if (!isActive) {
-      downloadItem.querySelector('.delete-button')?.addEventListener('click', async (e: Event) => {
-        e.stopPropagation();
-        await window.BrowserAPI.removeDownload(window.BrowserAPI.appWindowId, item.id);
-        // Remove detail panel if open
-        if (selectedItemId === item.id) {
-          selectedItemId = null;
-        }
-        wrapper.remove();
-        allLoadedItems.splice(allLoadedItems.indexOf(item), 1);
-        if (allLoadedItems.length === 0) {
-          noDownloads.hidden = false;
-          deleteAllBtn.hidden = true;
-        }
-        updateStorageGauge();
-        renderTypeFilters();
-      });
-    }
-
-    wrapper.appendChild(downloadItem);
-    downloadsListElement.appendChild(wrapper);
+  // Row click → toggle detail panel (only for completed downloads)
+  downloadItem.addEventListener('click', (e) => {
+    if ((e.target as HTMLElement).closest('.list-row-action')) return;
+    if (activeDownloads.has(item.fileName) || item.status === 'paused') return;
+    toggleDetailPanel(item, wrapper, sourceHost);
   });
 
+  // Pause or resume (in-session)
+  downloadItem.querySelector('.pause-resume-btn')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const info = activeDownloads.get(item.fileName);
+    if (!info) return;
+    if (info.state === 'paused') {
+      window.BrowserAPI.resumeDownload(info.downloadId, window.BrowserAPI.appWindowId);
+    } else {
+      window.BrowserAPI.pauseDownload(info.downloadId, window.BrowserAPI.appWindowId);
+    }
+  });
+
+  // Resume button (cross-session, from DB)
+  downloadItem.querySelector('.resume-db-btn')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const recordId = (e.currentTarget as HTMLElement).dataset.recordId;
+    window.BrowserAPI.resumeDownload(recordId, window.BrowserAPI.appWindowId);
+  });
+
+  // Cancel button
+  downloadItem.querySelector('.cancel-btn')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const info = activeDownloads.get(item.fileName);
+    if (info) window.BrowserAPI.cancelDownload(info.downloadId, window.BrowserAPI.appWindowId);
+  });
+
+  // Delete button (for completed or paused-from-db downloads)
+  if (!isActive) {
+    downloadItem.querySelector('.delete-button')?.addEventListener('click', async (e: Event) => {
+      e.stopPropagation();
+      await window.BrowserAPI.removeDownload(window.BrowserAPI.appWindowId, item.id);
+      // Remove detail panel if open
+      if (selectedItemId === item.id) {
+        selectedItemId = null;
+      }
+      wrapper.remove();
+      allLoadedItems.splice(allLoadedItems.indexOf(item), 1);
+      if (allLoadedItems.length === 0) {
+        noDownloads.hidden = false;
+        deleteAllBtn.hidden = true;
+      }
+      updateStorageGauge();
+      renderTypeFilters();
+    });
+  }
+
+  wrapper.appendChild(downloadItem);
+  return wrapper;
+};
+
+const appendDownloadItems = (items: DownloadRecord[]): void => {
+  items.forEach((item) => downloadsListElement.appendChild(buildDownloadRow(item)));
+  createIcons({ icons });
+};
+
+// Draws a row again from its record and activeDownloads, when a download
+// finishes or a row that was drawn finished turns out to be running. It
+// keeps the row's place in the list and whether the type filter hides it.
+const rebuildRow = (fileName: string): void => {
+  const wrapper = findRow(fileName)?.closest('.download-item-wrapper') as HTMLElement | null;
+  const item = findItem(fileName);
+  if (!wrapper || !item) return;
+  const next = buildDownloadRow(item);
+  next.hidden = wrapper.hidden;
+  wrapper.replaceWith(next);
   createIcons({ icons });
 };
 
@@ -791,138 +835,47 @@ const toggleDetailPanel = (
 };
 
 // ---------------------------------------------------------------------------
-// Progress bar management
+// Live progress
 // ---------------------------------------------------------------------------
 
-const updateProgressBar = (fileName: string, receivedBytes: number, totalBytes: number): void => {
-  const row = downloadsListElement.querySelector(
-    `.download-item[data-file-name="${CSS.escape(fileName)}"]`
-  );
-  if (!row) return;
-  row.classList.add('downloading');
-  row.classList.remove('paused');
+// A progress event: move the bar and update the readout and the size in
+// place, so nothing under the pointer is replaced.
+const updateRowProgress = (fileName: string): void => {
+  const row = findRow(fileName);
+  const item = findItem(fileName);
+  const live = item ? getLiveProgress(item) : null;
+  if (!row || !live) return;
 
-  const progressEl = row.querySelector('.download-progress') as HTMLElement;
-  let bar = row.querySelector('.download-progress-fill') as HTMLElement;
-  if (!bar) {
-    const newProgressEl = document.createElement('div');
-    newProgressEl.className = 'download-progress';
-    newProgressEl.innerHTML =
-      '<div class="download-progress-bar"><div class="download-progress-fill" style="width: 0%"></div></div>';
-    row.appendChild(newProgressEl);
-    bar = newProgressEl.querySelector('.download-progress-fill') as HTMLElement;
+  const fill = row.querySelector('.download-progress-fill') as HTMLElement | null;
+  const readout = row.querySelector('.download-readout');
+  if (!fill || !readout) {
+    // Drawn as finished before this session knew it was running.
+    rebuildRow(fileName);
+    return;
   }
-
-  let pct = 0;
-  if (totalBytes > 0) {
-    // Determinate: show actual percentage
-    pct = Math.round((receivedBytes / totalBytes) * 100);
-    bar.style.width = `${pct}%`;
-    if (progressEl) progressEl.classList.remove('indeterminate');
-  } else {
-    // Indeterminate: animate a sliding bar when total size is unknown
-    bar.style.width = '30%';
-    if (progressEl) progressEl.classList.add('indeterminate');
-  }
-
-  // Update status pill (percentage)
-  const pctNum = row.querySelector('.download-status.in-progress .pct-num') as HTMLElement;
-  if (pctNum) pctNum.textContent = totalBytes > 0 ? `${pct}%` : '…';
-
-  // Update file size display
-  const sizeEl = row.querySelector('.download-size') as HTMLElement;
-  if (sizeEl) {
-    if (totalBytes > 0) {
-      sizeEl.textContent = `${FormatUtils.formatFileSize(receivedBytes)} / ${FormatUtils.formatFileSize(totalBytes)}`;
-    } else if (receivedBytes > 0) {
-      sizeEl.textContent = FormatUtils.formatFileSize(receivedBytes);
-    }
-  }
+  fill.style.width = progressBarWidth(live);
+  row.querySelector('.download-progress')?.classList.toggle('indeterminate', live.totalBytes <= 0);
+  readout.textContent = formatProgressReadout(live);
+  const sizeEl = row.querySelector('.download-size');
+  if (sizeEl) sizeEl.textContent = FormatUtils.formatFileSize(live.totalBytes);
 };
 
-const removeProgressBar = (fileName: string): void => {
-  const row = downloadsListElement.querySelector(
-    `.download-item[data-file-name="${CSS.escape(fileName)}"]`
-  );
-  if (!row) return;
-  row.classList.remove('downloading', 'paused');
-  row.querySelector('.download-progress')?.remove();
-  // Completed downloads don't carry a status pill — drop it entirely.
-  row.querySelector('.download-status')?.remove();
-  // Replace action buttons with just the delete button
-  const actionsEl = row.querySelector('.download-actions');
-  if (actionsEl) {
-    actionsEl.innerHTML = `
-      <button class="list-row-action remove-btn delete-button" title="Remove">
-        <i data-lucide="x" width="14" height="14"></i>
-      </button>`;
-    createIcons({ icons });
-  }
-};
+// Paused or resumed: the .paused class greys the bar (CSS), the readout leads
+// with "Paused" or the percentage, and the same button swaps its icon, so it
+// keeps keyboard focus.
+const setRowPaused = (fileName: string, paused: boolean): void => {
+  const row = findRow(fileName);
+  const item = findItem(fileName);
+  const live = item ? getLiveProgress(item) : null;
+  if (!row || !live) return;
 
-const setRowPaused = (fileName: string): void => {
-  const row = downloadsListElement.querySelector(
-    `.download-item[data-file-name="${CSS.escape(fileName)}"]`
-  ) as HTMLElement;
-  if (!row) return;
-  row.classList.add('paused');
-
-  // Swap pause button to resume button
-  const pauseBtn = row.querySelector('.pause-btn');
-  if (pauseBtn) {
-    pauseBtn.classList.remove('pause-btn');
-    pauseBtn.classList.add('resume-btn');
-    pauseBtn.setAttribute('title', 'Resume');
-    pauseBtn.innerHTML = '<i data-lucide="play" width="14" height="14"></i>';
-    const downloadId = (pauseBtn as HTMLElement).dataset.downloadId;
-    pauseBtn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      window.BrowserAPI.resumeDownload(downloadId, window.BrowserAPI.appWindowId);
-    });
-    createIcons({ icons });
-  }
-
-  // The .paused row class greys the progress fill (CSS).
-
-  // Swap status pill to paused
-  const statusEl = row.querySelector('.download-status') as HTMLElement;
-  if (statusEl) {
-    statusEl.className = 'download-status paused';
-    statusEl.innerHTML = '<i data-lucide="pause" width="10" height="10"></i> paused';
-    createIcons({ icons });
-  }
-};
-
-const setRowResumed = (fileName: string): void => {
-  const row = downloadsListElement.querySelector(
-    `.download-item[data-file-name="${CSS.escape(fileName)}"]`
-  ) as HTMLElement;
-  if (!row) return;
-  row.classList.remove('paused');
-
-  // Swap resume button to pause button
-  const resumeBtn = row.querySelector('.resume-btn');
-  if (resumeBtn) {
-    resumeBtn.classList.remove('resume-btn');
-    resumeBtn.classList.add('pause-btn');
-    resumeBtn.setAttribute('title', 'Pause');
-    resumeBtn.innerHTML = '<i data-lucide="pause" width="14" height="14"></i>';
-    const downloadId = (resumeBtn as HTMLElement).dataset.downloadId;
-    resumeBtn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      window.BrowserAPI.pauseDownload(downloadId, window.BrowserAPI.appWindowId);
-    });
-    createIcons({ icons });
-  }
-
-  // Dropping .paused restores the accent progress fill (CSS).
-
-  // Swap status pill back to in-progress
-  const statusEl = row.querySelector('.download-status') as HTMLElement;
-  if (statusEl) {
-    statusEl.className = 'download-status in-progress';
-    statusEl.innerHTML =
-      '<i data-lucide="arrow-down" width="10" height="10"></i> <span class="pct-num">…</span>';
+  row.classList.toggle('paused', paused);
+  const readout = row.querySelector('.download-readout');
+  if (readout) readout.textContent = formatProgressReadout(live);
+  const button = row.querySelector('.pause-resume-btn') as HTMLElement | null;
+  if (button) {
+    button.title = paused ? 'Resume' : 'Pause';
+    button.innerHTML = pauseResumeIconHtml(paused);
     createIcons({ icons });
   }
 };
