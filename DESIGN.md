@@ -28,7 +28,7 @@
 7. **Radii are half of macOS:** 2 / 3 / 4 / 5 / 6 / 7 / 8 px via `--n-r-*` (see §3.5). Switches, radios, dots and the download ring are round. No other values.
 8. **Seven type sizes, four weights.** 11 / 12 / 13 / 14 / 17 / 22 / 28 px; weights 400 / 500 / 600 / 700. Page titles are 28 px bold. No weight 200 or 300.
 9. **Focus rings are for the keyboard only.** Use `:focus-visible` with `--n-focus-ring`. Never show an outline on mouse click, and never a black outline.
-10. **No inline styles in HTML or TS.** Define a class in the page's CSS.
+10. **No inline styles in HTML or TS.** Define a class in the page's CSS. The one exception is a position that follows the pointer (a dragged tab): TS sets only a custom property (`--tab-drag-offset`, `--tab-shift`) and the CSS that uses it lives in the module's stylesheet.
 11. **Icons are Lucide** (the version pinned in `package.json`) at the default 2 px stroke: 18 px in the toolbar, 16 px in menus, lists on a white page and the address field, 14 px in text buttons. §6 gives the size for every other place (search fields, the Settings sidebar, chips, badges).
 12. **Mono is for code only:** error codes, hashes, file paths, the user-agent string, and key combos inside prose.
 13. **Nothing animates forever.** Only the tab loader and download progress keep moving; a download's start and end each play once on the downloads button (§4.1). Respect `prefers-reduced-motion`.
@@ -221,6 +221,8 @@ Unchanged: `--z-dropdown 100`, `--z-sticky 200`, `--z-modal 1000`, `--z-toast 11
 - New-tab "+" sits at the far right (40 × 34, 18 px icon). Traffic lights and Windows controls are centred on the tab row. On macOS the native lights sit in a 78 px column (centres 20 / 40 / 60 px in, 23 px down: `trafficLightPosition` in `app-window.ts`), at the right end instead when a right-to-left language mirrors the title bar; in fullscreen, where they hide, the strip draws the same cluster itself.
 - The "+" is flush with the window edge and the toolbar, so its focus ring is drawn inside it (`--n-focus-ring-inset`).
 - No coloured bar on the active tab.
+- **Dragging tabs** (`tab-drag.ts`, `TabDragManager`): a press that moves 5 px becomes a drag. The dragged tab follows the pointer along its group (pinned or unpinned, never across), opaque on `--n-strip` (`--n-private-strip`) unless it's the active tab, with no divider; the tabs it passes slide out of its way over `--dur-med`, and on release it settles into its place the same way (no slide under reduced motion). Esc puts it back. Dragged more than 24 px above or below the strip (or off the window's side) it leaves the strip: it waits dimmed to 40 % in its old place while a copy of it follows the pointer, in a small window of its own that takes no focus or clicks (`src/renderer/pages/tab-drag-preview/`: the active tab's `--n-toolbar` surface and 12 px 500 `--n-text-1` title, 1 px `--n-chrome-line` all round, square corners). Over another window's strip, where it would drop is marked with a 2 px `--n-accent` inset edge on the tab it would land before (after the last tab, on that tab's right edge), as in ⌘O. A window's only tab gets no copy unless it's over another window's strip, as dropping it anywhere else does nothing. Private windows only reorder.
+- **Dragging tabs on macOS** (normal windows): the system's drag session runs the drag, so it carries on when the user swipes to another Space or full-screen window. The system draws the tab under the pointer (no preview window); the tab waits dimmed to 40 % in its place from the start, and the tabs don't slide: every normal window's strip, its own included, marks the drop point with the same 2 px `--n-accent` edge, and the tab moves there on release. While it's dragged no part of any strip moves its window. Let go anywhere no strip takes it, it opens in a new window, unless the pointer is over its own strip; Esc counts as letting go where it is (macOS reports the two alike).
 
 **Toolbar** — 44 px, `--n-toolbar`, 1 px `--n-chrome-line` at the bottom. Buttons are 32 × 32, `--n-r-icon`, 18 px icons in `--n-text-2`, hover `--n-fill`, pressed `--n-fill-2`. A button that opens a popover (⋮, and the security indicator) stays pressed while it's open. Order (unchanged): back, forward, reload, `>_` (⌘K), address field, downloads, ⋮.
 
@@ -455,7 +457,7 @@ One exception: `ImageBase64Strings.FAVICON` (`src/constants/app-constants.ts`) i
 - [ ] Built-in pages are white; groups are grey panels; controls inside panels are white.
 - [ ] Focus rings use `:focus-visible`; nothing outlines on mouse click.
 - [ ] Icons are Lucide at the §6 sizes; no inline `<svg>` in the renderer.
-- [ ] No inline `style=""` in HTML; no DOM-level inline styles in TS.
+- [ ] No inline `style=""` in HTML; no DOM-level inline styles in TS (pointer-following custom properties aside, rule 10).
 - [ ] Mono only on code-like content.
 - [ ] `prefers-reduced-motion` and `prefers-reduced-transparency` honoured.
 - [ ] `npm run lint` passes; the app boots with `npm run start`; checked in a normal and a private window.

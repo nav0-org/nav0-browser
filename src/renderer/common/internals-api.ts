@@ -1,4 +1,5 @@
 import type { BrowsingHistorySummary } from '../../types/browsing-history-record';
+import type { TabDragInfo, TabDragOutcome } from '../../types/tab-drag-types';
 
 export {};
 
@@ -154,6 +155,11 @@ declare global {
         targetWindowId: string
       ) => Promise<{ success: boolean }>;
       reorderTabs: (windowId: string, orderedIds: string[]) => Promise<{ success: boolean }>;
+      tabDragStart: (appWindowId: string, tabId: string, info: TabDragInfo) => void;
+      tabDragMove: (appWindowId: string, tabId: string, detached: boolean) => void;
+      tabDragEnd: (appWindowId: string, tabId: string, outcome: TabDragOutcome) => void;
+      tabDragDrop: (appWindowId: string, index: number) => void;
+      reportTabDropIndex: (appWindowId: string, index: number) => void;
       getAboutInfo: () => Promise<{
         appVersion: string;
         isPackaged: boolean;
@@ -233,7 +239,9 @@ declare global {
         }) => void
       ) => void;
       onTabActivated: (callback: (tab: { id: string; url: string }) => void) => void;
-      onTabClosed: (callback: (data: { id: string }) => void) => void;
+      onTabClosed: (
+        callback: (data: { id: string; nextActivatedByMain?: boolean }) => void
+      ) => void;
       onTabTitleUpdated: (callback: (data: { id: string; title: string }) => void) => void;
       onTabUrlUpdated: (
         callback: (data: {
@@ -313,6 +321,9 @@ declare global {
       onTabPinned: (callback: (data: { id: string }) => void) => void;
       onTabUnpinned: (callback: (data: { id: string }) => void) => void;
       onTabsReordered: (callback: (data: { order: string[] }) => void) => void;
+      onTabDragHover: (callback: (data: { x: number; isPinned: boolean }) => void) => void;
+      onTabDragLeave: (callback: () => void) => void;
+      onTabDragActive: (callback: (data: { active: boolean; isPinned: boolean }) => void) => void;
       onFullScreenChanged: (callback: (data: { isFullScreen: boolean }) => void) => void;
       onOverlayVisibilityChanged: (
         callback: (data: { type: string; visible: boolean; returnFocus?: boolean }) => void

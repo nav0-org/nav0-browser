@@ -39,6 +39,18 @@ export interface PermissionPromptData {
   isFloodBlocked: boolean;
 }
 
+export interface AppWindowOptions {
+  // Where the window opens, not maximized: a tab dragged out of a window opens
+  // in a window of that window's size, where it was dropped. Without it the
+  // window fills the screen.
+  bounds?: Electron.Rectangle;
+  // The window's first tab instead of a New Tab page: a tab moving in from
+  // another window with its page, taken from there once this window's chrome
+  // has loaded. Null if the tab has gone by then (closed, or its window
+  // closed): the window opens on the New Tab page.
+  firstTab?: () => Tab | null;
+}
+
 export class AppWindow {
   public readonly id: string = uuid();
   private browserWindowInstance: BrowserWindow | null = null;
@@ -62,10 +74,15 @@ export class AppWindow {
   private readyPromise: Promise<void>;
   private resolveReady: () => void;
   private _desiredFullScreen = false;
+  private options: AppWindowOptions;
+  private focusPageOnReturnPending = false;
+  // Long enough for the click that brings a window back to focus what it hit.
+  private static readonly FOCUS_ON_RETURN_DELAY_MS = 100;
 
-  constructor(isPrivate = false, database: DB) {
+  constructor(isPrivate = false, database: DB, options: AppWindowOptions = {}) {
     this.isPrivate = isPrivate;
     this.database = database;
+    this.options = options;
     this.tabs = new Map();
     this.activeTabId = null;
     this.readyPromise = new Promise<void>((resolve) => {
@@ -89,14 +106,17 @@ export class AppWindow {
     // native window buttons to the right end of the tab strip. AppKit follows
     // the app's chosen localization, which app.getLocale() reports.
     const isTitleBarRtl = isMac && ['ar', 'fa', 'he', 'ur'].includes(app.getLocale().split('-')[0]);
+    const { bounds } = this.options;
+    const fillScreen = !bounds;
 
     // Every platform opens in a normal window that fills the screen (zoomed on
     // macOS, maximized on Linux and Windows), never in true fullscreen: that
     // would hide the window manager's own panels (top/bottom bars, taskbar)
     // and, on macOS, the menu bar and the native window buttons.
     this.browserWindowInstance = new BrowserWindow({
-      width: 1200,
-      height: 800,
+      width: bounds?.width ?? 1200,
+      height: bounds?.height ?? 800,
+      ...(bounds ? { x: bounds.x, y: bounds.y } : {}),
       show: false,
       title: AppConstants.APP_NAME,
       icon:
@@ -144,7 +164,7 @@ export class AppWindow {
     // the system top/bottom bars (and taskbar) stay visible. Some X11 window
     // managers ignore maximization hints while the window is still unmapped
     // (electron/electron#1418, #45815), so this is re-asserted after show().
-    if (isLinux || isWindows) {
+    if (fillScreen && (isLinux || isWindows)) {
       this.browserWindowInstance.maximize();
     }
 
@@ -231,30 +251,37 @@ export class AppWindow {
     });
 
     this.browserWindowInstance.webContents.on('did-finish-load', async () => {
-      const firstTab = await this.createTab(InAppUrls.NEW_TAB);
-      this.activateTab(firstTab.getId());
+      // Taken once: a reload of the chrome gets a New Tab page.
+      const movedTab = this.options.firstTab?.() ?? null;
+      this.options.firstTab = undefined;
+      if (movedTab) {
+        await this.adoptTab(movedTab);
+      } else {
+        const firstTab = await this.createTab(InAppUrls.NEW_TAB);
+        this.activateTab(firstTab.getId());
 
-      this.browserWindowInstance.webContents.send(
-        MainToRendererEventsForBrowserIPC.NEW_TAB_CREATED,
-        {
-          id: firstTab.id,
-          title: firstTab.getTitle(),
-          url: firstTab.getUrl(),
-        }
-      );
+        this.browserWindowInstance.webContents.send(
+          MainToRendererEventsForBrowserIPC.NEW_TAB_CREATED,
+          {
+            id: firstTab.id,
+            title: firstTab.getTitle(),
+            url: firstTab.getUrl(),
+          }
+        );
+      }
       this.resolveReady();
       // Zoom on macOS while the window is still hidden: maximize() shows a
       // hidden window, so calling it any earlier would show the window before
       // the chrome has loaded. Zooming (rather than sizing the window to the
       // screen) leaves the 1200 × 800 frame for the zoom button to return to.
-      if (isMac) {
+      if (fillScreen && isMac) {
         this.browserWindowInstance?.maximize();
       }
       this.browserWindowInstance?.show();
       // Re-assert maximization now that the window is mapped. X11 window
       // managers (e.g. Muffin on Linux Mint) may ignore the maximize() issued
       // while the window was still hidden, which left a small floating window.
-      if (isLinux) {
+      if (fillScreen && isLinux) {
         this.browserWindowInstance?.maximize();
       }
       // Showing the window makes it key. When no view is first responder by
@@ -263,9 +290,9 @@ export class AppWindow {
       // been pressed: it shows its ring and typing goes nowhere. Focus where
       // the user will type instead: now, and again when the window becomes
       // key if it isn't yet (the app may still be activating).
-      this.focusForTyping();
+      this.focusForTyping(!!movedTab);
       if (!this.browserWindowInstance?.isFocused()) {
-        this.browserWindowInstance?.once('focus', () => this.focusForTyping());
+        this.browserWindowInstance?.once('focus', () => this.focusForTyping(!!movedTab));
       }
     });
 
@@ -575,7 +602,10 @@ export class AppWindow {
     return closedRecord;
   }
 
-  async activateTab(id: string, isUserInitiated = true): Promise<void> {
+  // focusPage false leaves focus alone: focusing a page's webContents also
+  // focuses its window (Electron does that on macOS and Linux, Chromium on
+  // Windows), which on macOS switches to the window's Space.
+  async activateTab(id: string, isUserInitiated = true, focusPage = true): Promise<void> {
     // A tab that has already closed (a request that crossed its close, or a
     // stale ⌘O entry) changes nothing: the current tab stays on screen.
     if (!this.tabs.has(id)) return;
@@ -648,7 +678,9 @@ export class AppWindow {
       // Only focus tab if find bar is not visible. When the find bar was
       // restored for this tab, focus the chrome WebContents instead so its
       // findInput.focus() can actually land in the search field.
-      if (!this.isFindInPageVisible()) {
+      if (!focusPage) {
+        // Left alone.
+      } else if (!this.isFindInPageVisible()) {
         tab.getWebContentsViewInstance()?.webContents.focus();
       } else {
         this.browserWindowInstance.webContents.focus();
@@ -750,6 +782,114 @@ export class AppWindow {
     const pinned = entries.filter(([, tab]) => tab.getIsPinned());
     const unpinned = entries.filter(([, tab]) => !tab.getIsPinned());
     this.tabs = new Map([...pinned, ...unpinned]);
+  }
+
+  // Lets a tab go to another window with its page running (AppWindowManager
+  // .moveTabToWindow()): nothing of the page is closed. The strip drops it as
+  // it would a closed tab, activating a neighbour, and the window closes if it
+  // was the last. Null for a tab that isn't here, or once the window has
+  // closed (its tabs' pages have gone with it).
+  detachTab(id: string): Tab | null {
+    const tab = this.tabs.get(id);
+    if (!tab || !this.browserWindowInstance) return null;
+    // A page already on its way out (the window is closing) stays to go.
+    if (!tab.getIsSuspended() && !tab.getLiveWebContents()) return null;
+    // Its permission prompt goes with it (PermissionManager shows it again in
+    // the new window), and its find bar ends here.
+    this.hidePermissionPrompt(id);
+    this.findInPageState.delete(id);
+    // The tab that takes over as the active one, as the strip picks it when
+    // a tab closes: the one before, or the next for the first.
+    let next: string | null = null;
+    if (id === this.activeTabId) {
+      const ids = Array.from(this.tabs.keys());
+      const at = ids.indexOf(id);
+      next = ids[at > 0 ? at - 1 : at + 1] ?? null;
+      if (this.isFindInPageVisible()) this.findInPageManager.hide();
+      tab.pauseActiveTime();
+      const view = tab.getWebContentsViewInstance();
+      if (view && this.browserWindowInstance.contentView.children.includes(view)) {
+        this.browserWindowInstance.contentView.removeChildView(view);
+      }
+      this.activeTabId = null;
+    }
+    this.tabs.delete(id);
+    // Activated here, without focus: the strip would ask for it, and that
+    // focuses the page, pulling this window in front of the one the tab went
+    // to (on macOS, back to this window's Space). The page gets the focus
+    // when the user comes back to the window.
+    this.browserWindowInstance.webContents.send(MainToRendererEventsForBrowserIPC.TAB_CLOSED, {
+      id,
+      nextActivatedByMain: !!next,
+    });
+    if (next) {
+      void this.activateTab(next, false, false);
+      this.focusPageOnReturn();
+    }
+    return tab;
+  }
+
+  // The next time the user comes back to this window, its active page takes
+  // the focus, as it would have had it. Not if the user came back by clicking
+  // into the address or find field, or an overlay is open. See detachTab().
+  private focusPageOnReturn(): void {
+    const browserWindow = this.browserWindowInstance;
+    if (!browserWindow || this.focusPageOnReturnPending) return;
+    this.focusPageOnReturnPending = true;
+    browserWindow.once('focus', () => {
+      this.focusPageOnReturnPending = false;
+      // Once a click that brought the window back has placed its focus.
+      setTimeout(async () => {
+        const win = this.browserWindowInstance;
+        const page = this.getActiveTab()?.getLiveWebContents();
+        if (!win || !win.isFocused() || !page || page.isFocused()) return;
+        if (this.unifiedOverlayManager?.hasAnyVisible()) return;
+        if (win.webContents.isFocused()) {
+          let typing = true;
+          try {
+            typing = await win.webContents.executeJavaScript(
+              `(() => { const el = document.activeElement; return !!el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable); })()`
+            );
+          } catch {
+            // The chrome is going: leave it.
+          }
+          if (typing) return;
+        }
+        if (this.browserWindowInstance?.isFocused() && !page.isDestroyed()) page.focus();
+      }, AppWindow.FOCUS_ON_RETURN_DELAY_MS);
+    });
+  }
+
+  // Takes in a tab another window let go of (detachTab()), page and all, and
+  // shows it: at index in the strip (kept within its pinned or unpinned
+  // group), or at the end of its group.
+  async adoptTab(tab: Tab, index?: number): Promise<void> {
+    if (!this.browserWindowInstance) return;
+    tab.setParentAppWindow(this);
+    const entries = Array.from(this.tabs.entries());
+    const pinnedCount = entries.filter(([, t]) => t.getIsPinned()).length;
+    const [min, max] = tab.getIsPinned() ? [0, pinnedCount] : [pinnedCount, entries.length];
+    const at = Math.min(Math.max(index ?? max, min), max);
+    entries.splice(at, 0, [tab.getId(), tab]);
+    this.tabs = new Map(entries);
+
+    const chrome = this.browserWindowInstance.webContents;
+    chrome.send(MainToRendererEventsForBrowserIPC.NEW_TAB_CREATED, {
+      id: tab.getId(),
+      title: tab.getTitle(),
+      url: tab.getUrl(),
+      index: at,
+      faviconUrl: tab.getFaviconUrl(),
+    });
+    if (tab.getIsPinned()) {
+      chrome.send(MainToRendererEventsForBrowserIPC.TAB_PINNED, { id: tab.getId() });
+    }
+    tab.syncWithChrome();
+    // Its pending permission prompt, before activation shows the strip.
+    PermissionManager.tabMovedToWindow(tab.getId(), this.id);
+    // A built-in page loading afresh for this window shows once it has.
+    await tab.whenReady();
+    await this.activateTab(tab.getId());
   }
 
   getBrowserWindowInstance(): BrowserWindow | null {
@@ -992,11 +1132,12 @@ export class AppWindow {
 
   // Where typing goes when a window opens: the New Tab page (which keeps an
   // empty address) focuses its own search field; any other page gets the
-  // address field.
-  private focusForTyping(): void {
+  // address field, unless it moved in from another window, where the user was
+  // using the page: the page keeps the focus.
+  private focusForTyping(pageMovedIn = false): void {
     const tab = this.getActiveTab();
     if (!this.browserWindowInstance || !tab) return;
-    if (tab.getUrl() === '') {
+    if (tab.getUrl() === '' || pageMovedIn) {
       tab.getWebContentsViewInstance()?.webContents.focus();
     } else {
       this.focusUrlBar();

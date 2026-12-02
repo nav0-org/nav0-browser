@@ -4,6 +4,7 @@ import {
   RendererToMainEventsForBrowserIPC,
   RendererToMainEventsForDataStoreIPC,
 } from '../constants/app-constants';
+import type { TabDragInfo, TabDragOutcome } from '../types/tab-drag-types';
 
 // A button or link clicked with the mouse gives up focus afterwards, as on
 // macOS. Chromium would leave it focused, and the next key that isn't a
@@ -423,6 +424,28 @@ export function init() {
         orderedIds
       );
     },
+    // A tab dragged out of the strip (see TabDragManager): main shows it
+    // following the pointer and finds the window it's over.
+    tabDragStart: (appWindowId: string, tabId: string, info: TabDragInfo) => {
+      ipcRenderer.send(RendererToMainEventsForBrowserIPC.TAB_DRAG_START, appWindowId, tabId, info);
+    },
+    tabDragMove: (appWindowId: string, tabId: string, detached: boolean) => {
+      ipcRenderer.send(
+        RendererToMainEventsForBrowserIPC.TAB_DRAG_MOVE,
+        appWindowId,
+        tabId,
+        detached
+      );
+    },
+    tabDragEnd: (appWindowId: string, tabId: string, outcome: TabDragOutcome) => {
+      ipcRenderer.send(RendererToMainEventsForBrowserIPC.TAB_DRAG_END, appWindowId, tabId, outcome);
+    },
+    tabDragDrop: (appWindowId: string, index: number) => {
+      ipcRenderer.send(RendererToMainEventsForBrowserIPC.TAB_DRAG_DROP, appWindowId, index);
+    },
+    reportTabDropIndex: (appWindowId: string, index: number) => {
+      ipcRenderer.send(RendererToMainEventsForBrowserIPC.TAB_DROP_INDEX, appWindowId, index);
+    },
     showFindInPage: async (appWindowId: string) => {
       return ipcRenderer.send(RendererToMainEventsForBrowserIPC.SHOW_FIND_IN_PAGE, appWindowId);
     },
@@ -591,7 +614,7 @@ export function init() {
         callback(tab)
       );
     },
-    onTabClosed: (callback: (data: { id: string }) => void) => {
+    onTabClosed: (callback: (data: { id: string; nextActivatedByMain?: boolean }) => void) => {
       ipcRenderer.on(MainToRendererEventsForBrowserIPC.TAB_CLOSED, (_event, data) =>
         callback(data)
       );
@@ -759,6 +782,19 @@ export function init() {
     },
     onTabsReordered: (callback: (data: { order: string[] }) => void) => {
       ipcRenderer.on(MainToRendererEventsForBrowserIPC.TABS_REORDERED, (_event, data) =>
+        callback(data)
+      );
+    },
+    onTabDragHover: (callback: (data: { x: number; isPinned: boolean }) => void) => {
+      ipcRenderer.on(MainToRendererEventsForBrowserIPC.TAB_DRAG_HOVER, (_event, data) =>
+        callback(data)
+      );
+    },
+    onTabDragLeave: (callback: () => void) => {
+      ipcRenderer.on(MainToRendererEventsForBrowserIPC.TAB_DRAG_LEAVE, () => callback());
+    },
+    onTabDragActive: (callback: (data: { active: boolean; isPinned: boolean }) => void) => {
+      ipcRenderer.on(MainToRendererEventsForBrowserIPC.TAB_DRAG_ACTIVE, (_event, data) =>
         callback(data)
       );
     },

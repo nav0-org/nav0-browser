@@ -2,6 +2,7 @@ import { Tab } from './tab';
 import { InAppUrls } from '../../constants/app-constants';
 import { initUrlAutocomplete } from './url-autocomplete';
 import { UrlDisplay } from '../common/url-display';
+import { TabDragController } from './tab-drag';
 
 // The downloads button (DESIGN.md §4.1). A download's start keeps the button
 // for DOWNLOAD_START_MS, the length of the arrow's dip in index.css, so one
@@ -65,6 +66,7 @@ export class BrowserTabManager {
   private urlEdited = false;
   private isPrivate = false;
   private urlAutocomplete: ReturnType<typeof initUrlAutocomplete> | null = null;
+  private tabDrag: TabDragController | null = null;
 
   constructor() {
     this.appWindowId = window.BrowserAPI.appWindowId;
@@ -279,6 +281,17 @@ export class BrowserTabManager {
     new ResizeObserver(() => {
       window.requestAnimationFrame(() => this.updateTabScrollButtons());
     }).observe(this.tabsContainer);
+
+    // Dragging tabs: along the strip to reorder, out of it to another window.
+    this.tabDrag = new TabDragController({
+      appWindowId: this.appWindowId,
+      canDetach: !this.isPrivate,
+      strip: document.querySelector('.tab-bar') as HTMLElement,
+      container: this.tabsContainer,
+      scrollLeftButton: this.tabScrollLeftButton,
+      getTabs: () => this.tabs,
+      commitOrder: (order) => this.commitTabOrder(order),
+    });
   }
 
   private setupIpcListeners(): void {
@@ -291,9 +304,12 @@ export class BrowserTabManager {
         faviconUrl?: string | null;
       }) => {
         if (this.getTabById(tab.id)) return;
+        // A drag under way would put it out of place.
+        this.tabDrag?.cancel();
 
         const newTab = new Tab(tab.id, tab.url, tab.title);
         newTab.createTabElement(this.appWindowId);
+        if (newTab.getTabElement()) this.tabDrag?.prepareTab(newTab.getTabElement());
         // A restored tab that hasn't loaded comes with its icon.
         if (tab.faviconUrl) newTab.updateTabFavicon(tab.faviconUrl);
         const newElement = newTab.getTabElement();
@@ -334,11 +350,16 @@ export class BrowserTabManager {
     });
 
     // Tab closed
-    window.BrowserAPI.onTabClosed((data: { id: string }) => {
+    window.BrowserAPI.onTabClosed((data: { id: string; nextActivatedByMain?: boolean }) => {
       let newActiveTabId;
       // The tab we handed over to can close before main activates it (two tabs
-      // closing at once, Close Other Tabs): hand over again from there.
-      if (data.id === this.activeTabId || data.id === this.pendingActiveTabId) {
+      // closing at once, Close Other Tabs): hand over again from there. A tab
+      // that moved to another window leaves main to pick the next one (asking
+      // for it here would focus this window: see AppWindow.detachTab()).
+      if (
+        !data.nextActivatedByMain &&
+        (data.id === this.activeTabId || data.id === this.pendingActiveTabId)
+      ) {
         const oldTabIndex = this.tabs.findIndex((tab) => tab.id === data.id);
         if (oldTabIndex === 0 && this.tabs.length > 1) {
           newActiveTabId = this.tabs[1].id;
@@ -574,6 +595,18 @@ export class BrowserTabManager {
       this.applyTabOrder(data.order);
     });
 
+    // Another window's tab dragged over this strip, and away
+    window.BrowserAPI.onTabDragHover((data: { x: number; isPinned: boolean }) => {
+      this.tabDrag?.showDropTarget(data.x, data.isPinned);
+    });
+    window.BrowserAPI.onTabDragLeave(() => {
+      this.tabDrag?.clearDropTarget();
+    });
+    // A tab dragged with the system's drag session (macOS), from any window
+    window.BrowserAPI.onTabDragActive((data: { active: boolean; isPinned: boolean }) => {
+      this.tabDrag?.setIncomingDrag(data.active, data.isPinned);
+    });
+
     // Reader mode state changed
     window.BrowserAPI.onReaderModeStateChanged((data: { id: string; isActive: boolean }) => {
       const tab = this.getTabById(data.id);
@@ -658,6 +691,7 @@ export class BrowserTabManager {
   }
 
   private removeTab(tabId: string): void {
+    if (this.tabDrag?.isDragging(tabId)) this.tabDrag.cancel();
     const tabToBeClosed = this.getTabById(tabId);
     this.tabs = this.tabs.filter((tab) => tab.id !== tabId);
 
@@ -873,6 +907,7 @@ export class BrowserTabManager {
   }
 
   private reorderPinnedTabs(): void {
+    this.tabDrag?.cancel();
     const pinnedTabs = this.tabs.filter((t) => t.isPinned);
     const unpinnedTabs = this.tabs.filter((t) => !t.isPinned);
     this.tabs = [...pinnedTabs, ...unpinnedTabs];
@@ -890,6 +925,11 @@ export class BrowserTabManager {
   // main process. Unknown ids are skipped; any local tabs missing from the
   // order are kept in their current relative position at the end.
   private applyTabOrder(order: string[]): void {
+    // An order matching the strip's (main confirming a drop in it) changes
+    // nothing, and leaves a settling tab to settle.
+    const current = this.tabs.map((t) => t.id);
+    if (order.length === current.length && order.every((id, i) => id === current[i])) return;
+    this.tabDrag?.cancel();
     const byId = new Map(this.tabs.map((t) => [t.id, t]));
     const reordered: Tab[] = [];
     for (const id of order) {
@@ -914,6 +954,15 @@ export class BrowserTabManager {
         this.tabsContainer.appendChild(el);
       }
     }
+  }
+
+  // A tab dropped in a new place in the strip: its DOM is in that order
+  // already (TabDragController); the list and main follow.
+  private commitTabOrder(order: string[]): void {
+    const byId = new Map(this.tabs.map((t) => [t.id, t]));
+    const reordered = order.map((id) => byId.get(id)).filter((t): t is Tab => !!t);
+    this.tabs = [...reordered, ...this.tabs.filter((t) => !reordered.includes(t))];
+    window.BrowserAPI.reorderTabs(this.appWindowId, order);
   }
 
   private scrollActiveTabIntoView(): void {

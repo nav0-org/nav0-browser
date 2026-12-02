@@ -1,0 +1,51 @@
+@import url('../../styles/global.css');
+
+/* The dragged tab, drawn under the pointer while it's out of its strip
+   (TabDragManager). The window is the tab's own size; the page is the tab:
+   the active tab's surface and type, outlined all round since it floats. */
+html,
+body {
+  overflow: hidden;
+  background-color: var(--n-toolbar);
+}
+
+.tab-drag-preview {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  box-sizing: border-box;
+  height: 100vh;
+  padding: 0 10px;
+  border: 1px solid var(--n-chrome-line);
+  color: var(--n-text-1);
+  font-size: var(--font-sm);
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: default;
+  user-select: none;
+}
+
+/* A pinned tab is its favicon alone. */
+.tab-drag-preview.pinned {
+  justify-content: center;
+  padding: 0;
+}
+
+.tab-drag-preview.pinned .tab-drag-preview-title {
+  display: none;
+}
+
+.tab-drag-preview-favicon {
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+  -webkit-user-drag: none;
+}
+
+.tab-drag-preview-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  line-height: normal;
+}

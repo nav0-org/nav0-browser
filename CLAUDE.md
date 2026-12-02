@@ -74,6 +74,7 @@ Every feature is encapsulated in a manager class:
 | `ReaderModeManager`      | `src/main/browser/`               | Reader mode extraction (@mozilla/readability)     |
 | `SSLManager`             | `src/main/browser/`               | Certificate validation + interstitial page        |
 | `FindInPageManager`      | `src/main/browser/`               | In-page text search                               |
+| `TabDragManager`         | `src/main/browser/`               | Tabs dragged out of a strip: preview, drop target |
 | `SearchEngine`           | `src/main/web/`                   | Selects the active search engine + suggestions    |
 | `CLIInstaller`           | `src/main/cli/`                   | Installs `nav0` shim into PATH (macOS/Windows)    |
 | UA switcher              | `src/main/browser/ua-switcher.ts` | Strips "Electron/…" from UA + aligns Client Hints |
@@ -170,6 +171,7 @@ src/
 │   │   ├── permission-manager.ts
 │   │   ├── reader-mode-manager.ts
 │   │   ├── find-in-page-manager.ts
+│   │   ├── tab-drag-manager.ts    # Tab dragged out of its strip: preview window, drop onto another window or a new one
 │   │   ├── ssl-manager.ts
 │   │   ├── ssl-warning-page.{ts,html}
 │   │   ├── ua-switcher.ts         # Strips "Electron/…" from UA + aligns Client Hints
@@ -191,7 +193,7 @@ src/
 │   └── ad-blocker/                # Domain lists, URL patterns, CSS injection
 │       └── ad-block-lists.ts
 ├── renderer/                      # Electron renderer process
-│   ├── browser-layout/            # Main browser UI (tabs, nav bar, find-in-page, permission strip, autocomplete)
+│   ├── browser-layout/            # Main browser UI (tabs, nav bar, find-in-page, permission strip, autocomplete, tab dragging in tab-drag.ts)
 │   ├── overlay/                   # Unified overlay window
 │   │   ├── index.{html,ts,css}
 │   │   └── panels/                # One panel per overlay type:
@@ -208,6 +210,7 @@ src/
 │   │   ├── bookmarks/
 │   │   ├── browser-settings/
 │   │   ├── display-capture-picker/  # screen/window picker for getDisplayMedia
+│   │   ├── tab-drag-preview/      # the dragged tab drawn under the pointer (no preload; data in the URL fragment)
 │   │   ├── downloads/
 │   │   ├── history/
 │   │   └── new-tab/
@@ -296,6 +299,7 @@ Defined in `forge.config.ts`. After the overlay consolidation, the entries are:
 3. `web_content` — host for web pages
 4. `overlay` — unified overlay (replaces the old `command_k`, `command_o`, `options_menu`, `permission_prompt`, `issue_report`, `ssl_info`, `find_in_page` entries)
 5. `display_capture_picker` — the screen/window source picker
+6. `tab_drag_preview` — the dragged tab shown under the pointer while it's out of its strip (no preload)
 
 When adding a new overlay, **do not** add a new entry — register it inside the existing `overlay` entry (see "Unified overlay system" above). New top-level pages still get their own entry.
 
@@ -379,6 +383,15 @@ When contributing to Nav0, always keep these principles in mind:
 
 - `NAV0_ISSUE_API_KEY` — Used in webpack renderer config for the in-app issue reporter
 - `REMOTE_DEBUGGING_PORT` — When set, `startTestControlServer` exposes a small HTTP API used by the Puppeteer perf tests
+
+### Tabs move between windows with their page running
+
+- Dragging a tab to another window (or out into a new one), the tab context menu's "Move to Another Window" and ⌘O all go through `AppWindowManager.moveTabToWindow()` / `moveTabToNewWindow()`: `AppWindow.detachTab()` lets the `Tab` go without closing its `WebContentsView`, and `AppWindow.adoptTab()` takes it in, re-parents it (`Tab.setParentAppWindow()`) and re-sends its chrome state (`Tab.syncWithChrome()`). History, scroll position, form input and playing media survive; nothing reloads, and nothing is recorded as a closed tab.
+- A built-in page's preload reads `--app-window-id` once, so a moved built-in page gets a fresh view for its new window. Web pages never see their window id.
+- Focusing a tab's page (`webContents.focus()`) also focuses its window (Electron does that on macOS and Linux; on macOS it switches to the window's Space). So a window a tab leaves picks its next active tab in main without focusing it (`detachTab()` → `activateTab(id, false, false)`, `TAB_CLOSED` with `nextActivatedByMain`), and its page takes focus when the user comes back to the window. Don't let a background window activate a tab with focus.
+- Anything that keys per-window state by tab must cope with a tab changing windows (see `PermissionManager.tabMovedToWindow()`). Never between private and normal windows (separate sessions); private windows only reorder.
+- On a native Wayland session a window can't learn the global pointer position or place itself, so there is no drag preview and no dropping onto another window there; a drop out of the strip still opens a new window.
+- On macOS (normal windows) tabs are dragged with the system's drag session (HTML drag and drop, `draggable` tabs) instead of the pointer-following drag, because only that survives a swipe to another Space or full-screen window: the window a pointer drag starts in leaves the screen and the drag ends. Main broadcasts `TAB_DRAG_ACTIVE` so every normal window's strip accepts the drag (and drops its window-drag areas meanwhile); the strip it's dropped on reports `TAB_DRAG_DROP`; the source strip reports how its drag ended (`TabDragOutcome` in `src/types/tab-drag-types.ts`). The drag carries only a marker format (`TAB_DRAG_MIME_TYPE`), never tab or window ids: pages under the pointer can read it. macOS reports Esc and a drop on nothing alike, so Esc away from the tab's own strip opens it in a new window.
 
 ### Single-instance + CLI
 

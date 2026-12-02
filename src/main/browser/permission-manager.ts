@@ -634,6 +634,16 @@ export class PermissionManager {
     keysToDelete.forEach((key: string) => PermissionManager.sessionPermissions.delete(key));
   }
 
+  // A tab has moved to another window with its page (AppWindow.adoptTab()):
+  // its open requests belong to that window now, and its prompt shows there.
+  static tabMovedToWindow(tabId: string, appWindowId: string): void {
+    PermissionManager.pendingQueues.get(tabId)?.forEach((req) => (req.appWindowId = appWindowId));
+    const active = PermissionManager.activePrompts.get(tabId);
+    if (!active) return;
+    active.appWindowId = appWindowId;
+    PermissionManager.showPromptCallback?.(appWindowId, active);
+  }
+
   // Deny and take down every open request of a tab: its prompt and its queue.
   // Called when the tab closes, and when its document goes (a navigation
   // commits, or an error page replaces it): every request belongs to the

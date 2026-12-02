@@ -224,6 +224,13 @@ const config: ForgeConfig = {
               js: './src/preload/display-capture-picker-preload.ts',
             },
           },
+          // The dragged tab under the pointer (TabDragManager). No preload:
+          // it gets the tab in its URL and talks to nothing.
+          {
+            html: './src/renderer/pages/tab-drag-preview/index.html',
+            js: './src/renderer/pages/tab-drag-preview/index.ts',
+            name: 'tab_drag_preview',
+          },
         ],
       },
     }),
