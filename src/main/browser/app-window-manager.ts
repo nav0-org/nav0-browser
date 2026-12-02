@@ -1298,8 +1298,12 @@ export abstract class AppWindowManager {
         const tab = window.getTabById(tabId);
         if (!tab) return;
 
-        const view = tab.getWebContentsViewInstance();
-        if (!view) return; // Tab is suspended
+        // A suspended tab (restored and not opened yet, or hibernated) has no
+        // page. It gets the menu all the same: its reloads load it, mute is
+        // the tab's own (applied when it loads), and only Print, which needs
+        // a page to act on, is disabled.
+        const hasPage = !!tab.getLiveWebContents();
+        const canReload = hasPage || tab.getIsSuspended();
         const isMuted = tab.getIsMuted();
 
         // Items read the tab's webContents when clicked: the page can close
@@ -1314,26 +1318,16 @@ export abstract class AppWindowManager {
           { type: 'separator' },
           {
             label: 'Reload Tab',
+            enabled: canReload,
             click: () => {
-              tab.getLiveWebContents()?.reload();
+              tab.reload();
             },
           },
           {
             label: 'Hard Reload Tab',
+            enabled: canReload,
             click: () => {
-              const webContents = tab.getLiveWebContents();
-              if (!webContents) return;
-              const webSession = webContents.session;
-              const currentUrl = webContents.getURL();
-              try {
-                const origin = new URL(currentUrl).origin;
-                webSession.clearStorageData({ origin }).catch(() => {});
-              } catch (_) {
-                /* origin may not be parseable */
-              }
-              webSession.clearCache().catch(() => {});
-              webSession.clearCodeCaches({}).catch(() => {});
-              webContents.reloadIgnoringCache();
+              tab.hardReload();
             },
           },
           {
@@ -1345,6 +1339,7 @@ export abstract class AppWindowManager {
           },
           {
             label: 'Print…',
+            enabled: hasPage,
             click: () => {
               tab.getLiveWebContents()?.print();
             },
