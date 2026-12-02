@@ -1299,11 +1299,12 @@ export abstract class AppWindowManager {
         if (!tab) return;
 
         // A suspended tab (restored and not opened yet, or hibernated) has no
-        // page. It gets the menu all the same: its reloads load it, and only
-        // the items that need a page to act on are disabled.
+        // page. It gets the menu all the same: its reloads load it, mute is
+        // the tab's own (applied when it loads), and only Print, which needs
+        // a page to act on, is disabled.
         const hasPage = !!tab.getLiveWebContents();
         const canReload = hasPage || tab.getIsSuspended();
-        const isMuted = tab.getLiveWebContents()?.isAudioMuted() ?? false;
+        const isMuted = tab.getIsMuted();
 
         // Items read the tab's webContents when clicked: the page can close
         // the tab (window.close()) while the menu is open.
@@ -1345,10 +1346,9 @@ export abstract class AppWindowManager {
           },
           { type: 'separator' },
           {
-            label: isMuted ? 'Unmute Site' : 'Mute Site',
-            enabled: hasPage,
+            label: isMuted ? 'Unmute Tab' : 'Mute Tab',
             click: () => {
-              tab.getLiveWebContents()?.setAudioMuted(!isMuted);
+              tab.setMuted(!isMuted);
             },
           },
           { type: 'separator' },

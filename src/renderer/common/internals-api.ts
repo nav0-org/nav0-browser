@@ -309,6 +309,7 @@ declare global {
       onHideOverlayPanel: (callback: (data: { type: string }) => void) => void;
       signalOverlayRendererReady: () => void;
       onTabLoadingChanged: (callback: (data: { id: string; isLoading: boolean }) => void) => void;
+      onTabMutedChanged: (callback: (data: { id: string; isMuted: boolean }) => void) => void;
       onTabPinned: (callback: (data: { id: string }) => void) => void;
       onTabUnpinned: (callback: (data: { id: string }) => void) => void;
       onTabsReordered: (callback: (data: { order: string[] }) => void) => void;
