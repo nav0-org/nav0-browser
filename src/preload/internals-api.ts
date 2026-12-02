@@ -765,6 +765,11 @@ export function init() {
         callback(data)
       );
     },
+    onTabMutedChanged: (callback: (data: { id: string; isMuted: boolean }) => void) => {
+      ipcRenderer.on(MainToRendererEventsForBrowserIPC.TAB_MUTED_CHANGED, (_event, data) =>
+        callback(data)
+      );
+    },
     onTabPinned: (callback: (data: { id: string }) => void) => {
       ipcRenderer.on(MainToRendererEventsForBrowserIPC.TAB_PINNED, (_event, data) =>
         callback(data)

@@ -362,6 +362,30 @@ body.is-private .tab.active {
   }
 }
 
+/* Muted: a 14 px volume-x after the favicon, in the tab's own text colour
+   ("Muted" on hover). A muted tab makes room for it: 82 px is the 72 px
+   minimum plus the mark and its gap, so the close button still fits on
+   hover; a muted pinned tab is 56 px, keeping its 10 px sides. */
+.tab-muted {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+}
+
+.tab.muted {
+  min-width: 82px;
+}
+
+.tab.pinned.muted {
+  min-width: 56px;
+  width: 56px;
+  max-width: 56px;
+  flex-basis: 56px;
+}
+
 /* The font's own line height keeps the title centred; the inherited 1.5
    sits it slightly high in the borderless inactive tabs. */
 .tab-title {
@@ -850,23 +874,180 @@ body.is-private .nav-bar > .btn-icon:disabled {
   color: var(--n-text-4);
 }
 
-/* Download Progress Ring */
+/* === Downloads button (DESIGN.md §4.1) ====================
+   browser-manager.ts sets the state classes:
+     .has-ring        the progress ring is on show
+     .is-downloading  a download is in progress
+     .is-starting     a download has just started: the arrow dips into the tray
+     .is-done         a download has just finished: a tick, for two seconds
+     .is-failed       a download has just failed: a cross, for two seconds
+   A download that ends at once still gets all of it, start then tick. */
 .download-progress-ring {
   position: absolute;
   top: 0;
   left: 0;
   pointer-events: none;
   transform: rotate(-90deg);
+  opacity: 0;
+  transition: opacity var(--dur-med);
+}
+
+.downloads-btn.has-ring .download-progress-ring {
+  opacity: 1;
 }
 
 .download-progress-ring-bg {
   stroke: var(--n-ring-track);
 }
 
+/* The colour goes back to the accent only once the ring has faded out, so a
+   result's ring keeps its colour as it leaves. */
 .download-progress-ring-fill {
   stroke: var(--n-accent);
   stroke-linecap: round;
   stroke-dasharray: 87.96;
   stroke-dashoffset: 87.96;
+  transition:
+    stroke-dashoffset 0.25s ease,
+    stroke 0s var(--dur-med);
+}
+
+/* A download in progress is the accent at once. */
+.downloads-btn.is-downloading .download-progress-ring-fill {
   transition: stroke-dashoffset 0.25s ease;
+}
+
+/* With nothing else downloading, the ring takes the result's colour. */
+.downloads-btn.is-done:not(.is-downloading) .download-progress-ring-fill,
+.downloads-btn.is-failed:not(.is-downloading) .download-progress-ring-fill {
+  transition:
+    stroke-dashoffset 0.25s ease,
+    stroke var(--dur-med);
+}
+
+.downloads-btn.is-done:not(.is-downloading) .download-progress-ring-fill {
+  stroke: var(--n-success);
+}
+
+.downloads-btn.is-failed:not(.is-downloading) .download-progress-ring-fill {
+  stroke: var(--n-danger);
+}
+
+/* An empty ring for the next download, without sweeping back from full. By
+   id, to out-rank every state above (and the reduced-motion rules below). */
+#downloads-button.ring-reset .download-progress-ring-fill {
+  transition: none;
+}
+
+.download-icon,
+.download-result-icon {
+  transition:
+    opacity var(--dur-fast),
+    transform var(--dur-fast);
+}
+
+/* The tick and the cross sit over the download icon and take its place. */
+.download-result-icon {
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  pointer-events: none;
+  opacity: 0;
+  transform: scale(0.6);
+}
+
+.download-done-icon {
+  color: var(--n-success);
+}
+
+.download-failed-icon {
+  color: var(--n-danger);
+}
+
+.downloads-btn.is-done .download-icon,
+.downloads-btn.is-failed .download-icon {
+  opacity: 0;
+  transform: scale(0.6);
+}
+
+.downloads-btn.is-done .download-done-icon,
+.downloads-btn.is-failed .download-failed-icon {
+  opacity: 1;
+  transform: none;
+}
+
+/* Start: the arrow (Lucide's polyline and line; the tray is its path) drops
+   into the tray and a new one follows it down from above. */
+.downloads-btn.is-starting .download-icon polyline,
+.downloads-btn.is-starting .download-icon line {
+  animation: download-arrow-dip 0.6s ease-in-out;
+}
+
+@keyframes download-arrow-dip {
+  0% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+
+  40% {
+    opacity: 0;
+    transform: translateY(7px);
+  }
+
+  41% {
+    opacity: 0;
+    transform: translateY(-9px);
+  }
+
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+/* Done: the tick draws itself as a hand would, short stroke first. Lucide's
+   path (22.6 long) runs the other way, so the dash starts a round cap's reach
+   past its end, where nothing shows, and backs onto it. */
+.downloads-btn.is-done .download-done-icon path {
+  stroke-dasharray: 23 100;
+  animation: download-tick-draw 0.3s ease-out 0.08s backwards;
+}
+
+@keyframes download-tick-draw {
+  from {
+    stroke-dashoffset: -24;
+  }
+
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+/* Reduced motion: the icon and the ring still change, because they show
+   state, but nothing dips, draws, scales or fades. The ring's own progress
+   keeps its sweep, like the tab loader. */
+@media (prefers-reduced-motion: reduce) {
+  .download-progress-ring,
+  .download-icon,
+  .download-result-icon {
+    transition: none;
+  }
+
+  .download-result-icon,
+  .downloads-btn.is-done .download-icon,
+  .downloads-btn.is-failed .download-icon {
+    transform: none;
+  }
+
+  .downloads-btn.is-starting .download-icon polyline,
+  .downloads-btn.is-starting .download-icon line,
+  .downloads-btn.is-done .download-done-icon path {
+    animation: none;
+  }
+
+  .download-progress-ring-fill,
+  .downloads-btn.is-done:not(.is-downloading) .download-progress-ring-fill,
+  .downloads-btn.is-failed:not(.is-downloading) .download-progress-ring-fill {
+    transition: stroke-dashoffset 0.25s ease;
+  }
 }

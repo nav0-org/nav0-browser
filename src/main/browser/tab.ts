@@ -242,6 +242,8 @@ export class Tab {
     | null = null;
   private isSuspended = false;
   private isPinned = false;
+  // Mute belongs to the tab, not to one webContents: see setMuted().
+  private isMuted = false;
   private lastActivatedAt: Date = new Date();
   private pageStartTime: number | null = null;
   private activeTimeAccumulator = 0;
@@ -410,6 +412,8 @@ export class Tab {
     this.webContentsViewInstance.webContents.setWebRTCIPHandlingPolicy(
       'default_public_interface_only'
     );
+    // A muted tab stays muted in its new view.
+    if (this.isMuted) this.webContentsViewInstance.webContents.setAudioMuted(true);
     // User agent is set at the session level by SettingsEnforcer.applyUserAgent()
     // this.webContentsViewInstance.webContents.openDevTools({mode : 'detach'});
     this.registerPdfHandler();
@@ -1773,7 +1777,7 @@ export class Tab {
   // Tells the chrome of the window the tab has just moved into what the old
   // window's showed for it: the title, the address with its bookmark and
   // security state (or the failed load), Back and Forward, the spinner and
-  // reader mode. NEW_TAB_CREATED has given it the favicon.
+  // reader mode, and the muted mark. NEW_TAB_CREATED has given it the favicon.
   syncWithChrome(): void {
     this.sendTitleUpdate();
     if (this.loadFailed) {
@@ -1784,6 +1788,33 @@ export class Tab {
     this.sendLoadingState(this.shownLoading);
     this.sendReaderModeAvailability();
     if (this.readerMode.isActive) this.sendReaderModeStateChanged();
+    if (this.isMuted) {
+      this.parentAppWindow
+        .getBrowserWindowInstance()
+        ?.webContents.send(MainToRendererEventsForBrowserIPC.TAB_MUTED_CHANGED, {
+          id: this.id,
+          isMuted: true,
+        });
+    }
+  }
+
+  getIsMuted(): boolean {
+    return this.isMuted;
+  }
+
+  // The tab keeps its mute when its webContents is replaced (moving between a
+  // built-in page and a site, waking from hibernation): initWebContentsView()
+  // applies it to each new view, so the strip's muted mark never lies.
+  setMuted(muted: boolean): void {
+    if (this._destroyed) return;
+    this.isMuted = muted;
+    this.getLiveWebContents()?.setAudioMuted(muted);
+    this.parentAppWindow
+      .getBrowserWindowInstance()
+      ?.webContents.send(MainToRendererEventsForBrowserIPC.TAB_MUTED_CHANGED, {
+        id: this.id,
+        isMuted: muted,
+      });
   }
 
   getLastActivatedAt(): Date {
@@ -1907,6 +1938,40 @@ export class Tab {
       this._destroyed = false;
     }
     this.loadURL(url);
+  }
+
+  // Reload and Hard Reload from the tab's own menu, which a suspended tab has
+  // too. It has no page to reload, so loading it is its reload: it loads where
+  // it is, in the background, like a tab opened there.
+  reload(): void {
+    if (this._destroyed) return;
+    if (this.isSuspended) {
+      this.unsuspend();
+      return;
+    }
+    this.getLiveWebContents()?.reload();
+  }
+
+  hardReload(): void {
+    if (this._destroyed) return;
+    const webContents = this.getLiveWebContents();
+    if (!webContents && !this.isSuspended) return;
+    const webSession = session.fromPartition(this.partitionSetting);
+    // Fire cache clearing without awaiting: the reload bypasses the HTTP cache
+    // itself, and awaiting these can hang and keep it from ever running.
+    try {
+      const origin = new URL(webContents ? webContents.getURL() : this.url).origin;
+      webSession.clearStorageData({ origin }).catch(() => {});
+    } catch (_) {
+      /* origin may not be parseable */
+    }
+    webSession.clearCache().catch(() => {});
+    webSession.clearCodeCaches({}).catch(() => {});
+    if (webContents) {
+      webContents.reloadIgnoringCache();
+    } else {
+      this.unsuspend();
+    }
   }
 
   // Back and Forward take Chromium's step, which passes over the entries a

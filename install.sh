@@ -4,6 +4,7 @@ set -euo pipefail
 REPO="nav0-org/nav0-browser"
 APP_NAME="Nav0"
 INSTALL_DIR="/Applications"
+LSREGISTER="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
 
 echo "Installing Nav0 browser..."
 
@@ -122,7 +123,66 @@ if pgrep -x "$APP_NAME" >/dev/null 2>&1 \
 fi
 
 TMPDIR_INSTALL=$(mktemp -d)
-trap 'rm -rf "$TMPDIR_INSTALL"' EXIT
+COPY_ERROR_LOG="$TMPDIR_INSTALL/copy-error.log"
+STAGE_DIR=""
+
+cleanup() {
+  rm -rf "$TMPDIR_INSTALL"
+  if [ -n "$STAGE_DIR" ]; then
+    rm -rf "$STAGE_DIR"
+  fi
+}
+trap cleanup EXIT
+
+# Install the app from the mounted DMG into the folder $1.
+#
+# The new bundle is copied to a hidden staging folder beside the destination and
+# then renamed into place. Finder never sees a half-copied Nav0.app that way (it
+# draws the generic placeholder icon for one, and keeps drawing it), and the
+# installed version stays put until its replacement is complete.
+#
+# Returns 1 if the folder can't be written to, 2 if the installed copy can't be
+# replaced.
+install_app_to() {
+  local dest_dir="$1"
+  local dest="$dest_dir/$APP_NAME.app"
+
+  if ! STAGE_DIR=$(mktemp -d "$dest_dir/.nav0-install.XXXXXX" 2>"$COPY_ERROR_LOG"); then
+    STAGE_DIR=""
+    return 1
+  fi
+
+  if ! cp -R "$APP_PATH" "$STAGE_DIR/$APP_NAME.app" 2>"$COPY_ERROR_LOG"; then
+    rm -rf "$STAGE_DIR"
+    STAGE_DIR=""
+    return 1
+  fi
+
+  if [ -e "$dest" ]; then
+    if ! mv "$dest" "$STAGE_DIR/previous" 2>"$COPY_ERROR_LOG"; then
+      rm -rf "$STAGE_DIR"
+      STAGE_DIR=""
+      return 2
+    fi
+  fi
+
+  if ! mv "$STAGE_DIR/$APP_NAME.app" "$dest" 2>"$COPY_ERROR_LOG"; then
+    # Put the old version back rather than leave nothing installed. If even
+    # that fails, keep it on disk and say where it is.
+    if [ -e "$STAGE_DIR/previous" ] && ! mv "$STAGE_DIR/previous" "$dest" 2>/dev/null; then
+      rm -rf "$STAGE_DIR/$APP_NAME.app"
+      echo "The previous version was kept at $STAGE_DIR/previous"
+    else
+      rm -rf "$STAGE_DIR"
+    fi
+    STAGE_DIR=""
+    return 2
+  fi
+
+  rm -rf "$STAGE_DIR"
+  STAGE_DIR=""
+  return 0
+}
 
 # Download DMG
 echo "Downloading $DMG_NAME..."
@@ -151,29 +211,44 @@ if [ -z "$APP_PATH" ]; then
   exit 1
 fi
 
-# Remove old version if it exists
-if [ -d "$INSTALL_DIR/$APP_NAME.app" ]; then
-  if ! rm -rf "$INSTALL_DIR/$APP_NAME.app"; then
-    echo "Error: Failed to remove existing $APP_NAME.app. Is it still running?"
-    echo "Please close Nav0 and try again."
-    hdiutil detach "$MOUNT_POINT" -quiet 2>/dev/null || true
-    exit 1
-  fi
-fi
+# Install to Applications, fall back to ~/Desktop on permission errors
+INSTALL_RESULT=0
+install_app_to "$INSTALL_DIR" || INSTALL_RESULT=$?
 
-# Copy to Applications, fall back to ~/Desktop on permission errors
-if ! cp -R "$APP_PATH" "$INSTALL_DIR/" 2>/dev/null; then
+if [ "$INSTALL_RESULT" -eq 1 ]; then
   INSTALL_DIR="$HOME/Desktop"
   echo "No write access to /Applications, installing to $INSTALL_DIR instead..."
-  rm -rf "$INSTALL_DIR/$APP_NAME.app" 2>/dev/null || true
-  cp -R "$APP_PATH" "$INSTALL_DIR/"
+  INSTALL_RESULT=0
+  install_app_to "$INSTALL_DIR" || INSTALL_RESULT=$?
 fi
 
 # Unmount DMG
 hdiutil detach "$MOUNT_POINT" -quiet 2>/dev/null || true
 
+if [ "$INSTALL_RESULT" -ne 0 ]; then
+  if [ "$INSTALL_RESULT" -eq 2 ]; then
+    echo "Error: Failed to replace the existing $APP_NAME.app in $INSTALL_DIR. Is it still running?"
+    echo "Please close Nav0 and try again."
+  else
+    echo "Error: Failed to copy $APP_NAME.app to $INSTALL_DIR"
+  fi
+  if [ -s "$COPY_ERROR_LOG" ]; then
+    cat "$COPY_ERROR_LOG"
+  fi
+  exit 1
+fi
+
 # Remove quarantine attribute to prevent Gatekeeper "damaged" warning
 xattr -cr "$INSTALL_DIR/$APP_NAME.app"
+
+# Finder and the Dock draw an app's icon from a cache, and a bundle replaced at
+# the same path can stay on a stale entry: the generic placeholder icon. Mark
+# the bundle as changed and register it with Launch Services again so the icon
+# is read from the new bundle.
+touch "$INSTALL_DIR/$APP_NAME.app" 2>/dev/null || true
+if [ -x "$LSREGISTER" ]; then
+  "$LSREGISTER" -f "$INSTALL_DIR/$APP_NAME.app" >/dev/null 2>&1 || true
+fi
 
 echo ""
 echo "Nav0 browser $VERSION ($ARCH_SUFFIX) installed to $INSTALL_DIR"
