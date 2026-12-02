@@ -3,6 +3,16 @@ import { InAppUrls } from '../../constants/app-constants';
 import { initUrlAutocomplete } from './url-autocomplete';
 import { UrlDisplay } from '../common/url-display';
 
+// The downloads button (DESIGN.md §4.1). A download's start keeps the button
+// for DOWNLOAD_START_MS, the length of the arrow's dip in index.css, so one
+// that ends at once still shows it started; its tick (or cross) then holds for
+// DOWNLOAD_RESULT_MS.
+const DOWNLOAD_START_MS = 600;
+const DOWNLOAD_RESULT_MS = 2000;
+const DOWNLOAD_RING_CIRCUMFERENCE = 2 * Math.PI * 14; // 87.9646
+
+type DownloadResult = 'done' | 'failed';
+
 export class BrowserTabManager {
   // DOM Elements
   private tabsContainer: HTMLElement;
@@ -23,8 +33,8 @@ export class BrowserTabManager {
   private unbookmarkButton: HTMLButtonElement;
   private readinglistButton: HTMLButtonElement;
   private downloadsButton: HTMLButtonElement;
-  private downloadProgressRing: SVGElement;
   private downloadProgressFill: SVGCircleElement;
+  private downloadsStatus: HTMLElement;
   private readerModeButton: HTMLButtonElement;
   private pdfDownloadButton: HTMLButtonElement;
   private sslIndicator: HTMLButtonElement;
@@ -34,6 +44,17 @@ export class BrowserTabManager {
   // State
   private tabs: Tab[] = [];
   private activeDownloads: Map<string, { receivedBytes: number; totalBytes: number }> = new Map();
+  // Downloads button: when the start animation on show ends
+  private downloadStartEndsAt = 0;
+  private downloadStartTimer: number | null = null;
+  // A download started under another one's tick: its start plays after it
+  private downloadStartDeferred = false;
+  // How the last download ended, waiting for the start animation to finish
+  private downloadPendingResult: DownloadResult | null = null;
+  private downloadPendingTimer: number | null = null;
+  // The tick or cross on show
+  private downloadResult: DownloadResult | null = null;
+  private downloadResultTimer: number | null = null;
   private activeTabId: string | null = null;
   // The tab we asked main to activate after the active one closed, until main
   // confirms it with TAB_ACTIVATED
@@ -102,12 +123,10 @@ export class BrowserTabManager {
     this.unbookmarkButton = document.getElementById('unbookmark-button') as HTMLButtonElement;
     this.readinglistButton = document.getElementById('readinglist-button') as HTMLButtonElement;
     this.downloadsButton = document.getElementById('downloads-button') as HTMLButtonElement;
-    this.downloadProgressRing = document.getElementById(
-      'download-progress-ring'
-    ) as unknown as SVGElement;
     this.downloadProgressFill = document.querySelector(
       '.download-progress-ring-fill'
     ) as unknown as SVGCircleElement;
+    this.downloadsStatus = document.getElementById('downloads-status') as HTMLElement;
     this.readerModeButton = document.getElementById('reader-mode-button') as HTMLButtonElement;
     this.pdfDownloadButton = document.getElementById('pdf-download-button') as HTMLButtonElement;
     this.sslIndicator = document.getElementById('ssl-indicator') as HTMLButtonElement;
@@ -471,10 +490,17 @@ export class BrowserTabManager {
     // Download progress tracking
     window.BrowserAPI.onDownloadStarted(
       (data: { downloadId: string; fileName: string; totalBytes: number }) => {
+        // The first of a batch starts from an empty ring, even if the last
+        // download's closed ring is still on show.
+        if (this.activeDownloads.size === 0) this.resetDownloadRing();
         this.activeDownloads.set(data.downloadId, {
           receivedBytes: 0,
           totalBytes: data.totalBytes,
         });
+        // A tick on show keeps its two seconds; this start follows it.
+        if (this.downloadResult) this.downloadStartDeferred = true;
+        else this.playDownloadStart();
+        this.downloadsStatus.textContent = `Download started: ${data.fileName}`;
         this.updateDownloadProgress();
       }
     );
@@ -490,10 +516,23 @@ export class BrowserTabManager {
       }
     );
 
-    window.BrowserAPI.onDownloadCompleted((data: { downloadId: string }) => {
-      this.activeDownloads.delete(data.downloadId);
-      this.updateDownloadProgress();
-    });
+    window.BrowserAPI.onDownloadCompleted(
+      (data: { downloadId: string; state: string; fileName: string }) => {
+        this.activeDownloads.delete(data.downloadId);
+        // Cancelled is the user's own doing (or the app quitting): the ring
+        // goes and there is nothing to report.
+        if (data.state === 'cancelled') {
+          this.updateDownloadProgress();
+          return;
+        }
+        const result: DownloadResult = data.state === 'completed' ? 'done' : 'failed';
+        this.downloadsStatus.textContent =
+          result === 'done'
+            ? `Download complete: ${data.fileName}`
+            : `Download failed: ${data.fileName}`;
+        this.queueDownloadResult(result);
+      }
+    );
 
     // Reader mode availability changed
     window.BrowserAPI.onReaderModeAvailabilityChanged(
@@ -722,21 +761,102 @@ export class BrowserTabManager {
   }
 
   private updateDownloadProgress(): void {
-    // An <svg> has no hidden property: toggle the attribute.
-    this.downloadProgressRing.toggleAttribute('hidden', this.activeDownloads.size === 0);
-    if (this.activeDownloads.size === 0) return;
+    const downloading = this.activeDownloads.size > 0;
+    // The ring also stays for a result, on show or waiting its turn.
+    const result = this.downloadResult ?? this.downloadPendingResult;
+    this.downloadsButton.classList.toggle('is-downloading', downloading);
+    this.downloadsButton.classList.toggle('has-ring', downloading || result !== null);
 
-    let totalReceived = 0;
-    let totalSize = 0;
-    this.activeDownloads.forEach((dl) => {
-      totalReceived += dl.receivedBytes;
-      totalSize += dl.totalBytes;
-    });
+    if (downloading) {
+      let totalReceived = 0;
+      let totalSize = 0;
+      this.activeDownloads.forEach((dl) => {
+        totalReceived += dl.receivedBytes;
+        totalSize += dl.totalBytes;
+      });
+      this.setDownloadRing(totalSize > 0 ? totalReceived / totalSize : 0.5);
+    } else if (result === 'done') {
+      // Nothing left to download: the ring closes. After a failure, or as it
+      // fades out, it stays where it stopped.
+      this.setDownloadRing(1);
+    }
+  }
 
-    const progress = totalSize > 0 ? totalReceived / totalSize : 0.5;
-    const circumference = 2 * Math.PI * 14; // 87.9646
-    const offset = circumference * (1 - progress);
+  private setDownloadRing(progress: number): void {
+    const offset = DOWNLOAD_RING_CIRCUMFERENCE * (1 - progress);
     this.downloadProgressFill.style.strokeDashoffset = offset.toString();
+  }
+
+  /** Empty the ring at once, without its sweep. */
+  private resetDownloadRing(): void {
+    this.downloadsButton.classList.add('ring-reset');
+    this.setDownloadRing(0);
+    // Apply the jump before the sweep comes back.
+    void this.downloadsButton.offsetWidth;
+    this.downloadsButton.classList.remove('ring-reset');
+  }
+
+  /** The arrow dips into the tray. One already dipping carries on. */
+  private playDownloadStart(): void {
+    const now = performance.now();
+    if (now < this.downloadStartEndsAt) return;
+    this.downloadStartEndsAt = now + DOWNLOAD_START_MS;
+
+    // Off, a reflow, then on: the animation runs again from its start.
+    this.downloadsButton.classList.remove('is-starting');
+    void this.downloadsButton.offsetWidth;
+    this.downloadsButton.classList.add('is-starting');
+    if (this.downloadStartTimer !== null) window.clearTimeout(this.downloadStartTimer);
+    this.downloadStartTimer = window.setTimeout(() => {
+      this.downloadStartTimer = null;
+      this.downloadsButton.classList.remove('is-starting');
+    }, DOWNLOAD_START_MS);
+  }
+
+  /**
+   * A download finished or failed. Its mark shows once the start animation is
+   * through; if a mark is already on show, that one is held again instead.
+   */
+  private queueDownloadResult(result: DownloadResult): void {
+    const wait = this.downloadStartEndsAt - performance.now();
+    if (this.downloadResult || wait <= 0) {
+      this.showDownloadResult(result);
+      return;
+    }
+    this.downloadPendingResult = result;
+    if (this.downloadPendingTimer === null) {
+      this.downloadPendingTimer = window.setTimeout(() => {
+        this.downloadPendingTimer = null;
+        if (this.downloadPendingResult) this.showDownloadResult(this.downloadPendingResult);
+      }, wait);
+    }
+    this.updateDownloadProgress();
+  }
+
+  private showDownloadResult(result: DownloadResult): void {
+    this.downloadPendingResult = null;
+    this.downloadResult = result;
+    this.downloadsButton.classList.toggle('is-done', result === 'done');
+    this.downloadsButton.classList.toggle('is-failed', result === 'failed');
+    if (this.downloadResultTimer !== null) window.clearTimeout(this.downloadResultTimer);
+    this.downloadResultTimer = window.setTimeout(
+      () => this.clearDownloadResult(),
+      DOWNLOAD_RESULT_MS
+    );
+    this.updateDownloadProgress();
+  }
+
+  private clearDownloadResult(): void {
+    this.downloadResultTimer = null;
+    this.downloadResult = null;
+    this.downloadsButton.classList.remove('is-done', 'is-failed');
+    this.updateDownloadProgress();
+
+    // A download that started under the mark, and is still going, now shows
+    // that it started.
+    const startDeferred = this.downloadStartDeferred;
+    this.downloadStartDeferred = false;
+    if (startDeferred && this.activeDownloads.size > 0) this.playDownloadStart();
   }
 
   private updateTabScrollButtons(): void {

@@ -31,7 +31,7 @@
 10. **No inline styles in HTML or TS.** Define a class in the page's CSS.
 11. **Icons are Lucide** (the version pinned in `package.json`) at the default 2 px stroke: 18 px in the toolbar, 16 px in menus, lists on a white page and the address field, 14 px in text buttons. §6 gives the size for every other place (search fields, the Settings sidebar, chips, badges).
 12. **Mono is for code only:** error codes, hashes, file paths, the user-agent string, and key combos inside prose.
-13. **Nothing animates forever.** Only the tab loader and download progress move. Respect `prefers-reduced-motion`.
+13. **Nothing animates forever.** Only the tab loader and download progress keep moving; a download's start and end each play once on the downloads button (§4.1). Respect `prefers-reduced-motion`.
 14. **Categories are named, not coloured.** An icon and a label on a neutral badge. Colour hues appear only in the storage bar, with a legend.
 
 ---
@@ -198,6 +198,8 @@ A button or link clicked with the mouse gives up focus afterwards, as on macOS, 
 
 `--dur-fast: 120ms`, `--dur-med: 220ms`. Hover and focus changes use `--dur-fast`; panel reveals ~180 ms. Only the tab loader and download progress animate continuously. Everything is gated on `@media (prefers-reduced-motion: reduce)`. No infinite pulses (the old insecure-icon pulse is removed).
 
+One event gets a one-shot animation of its own: a download starting and ending, on the downloads button (§4.1). It plays once and stops. Don't add another without the same reason: something happened that the user would otherwise miss.
+
 ### 3.10 Z-index
 
 Unchanged: `--z-dropdown 100`, `--z-sticky 200`, `--z-modal 1000`, `--z-toast 1100`.
@@ -219,7 +221,18 @@ Unchanged: `--z-dropdown 100`, `--z-sticky 200`, `--z-modal 1000`, `--z-toast 11
 - The "+" is flush with the window edge and the toolbar, so its focus ring is drawn inside it (`--n-focus-ring-inset`).
 - No coloured bar on the active tab.
 
-**Toolbar** — 44 px, `--n-toolbar`, 1 px `--n-chrome-line` at the bottom. Buttons are 32 × 32, `--n-r-icon`, 18 px icons in `--n-text-2`, hover `--n-fill`, pressed `--n-fill-2`. A button that opens a popover (⋮, and the security indicator) stays pressed while it's open. Order (unchanged): back, forward, reload, `>_` (⌘K), address field, downloads (with a 2 px `--n-accent` progress ring while downloading), ⋮.
+**Toolbar** — 44 px, `--n-toolbar`, 1 px `--n-chrome-line` at the bottom. Buttons are 32 × 32, `--n-r-icon`, 18 px icons in `--n-text-2`, hover `--n-fill`, pressed `--n-fill-2`. A button that opens a popover (⋮, and the security indicator) stays pressed while it's open. Order (unchanged): back, forward, reload, `>_` (⌘K), address field, downloads, ⋮.
+
+**Downloads button** — shows what downloads are doing, so a file that arrives at once still reads as started and finished. `browser-manager.ts` sets its state classes; the looks are in `browser-layout/index.css`.
+
+- **Started:** the icon's arrow dips into its tray once (0.6 s) and the ring fades in. A download that ends inside that time waits for the dip, so the two never overlap.
+- **In progress:** a 2 px ring around the button, track `--n-ring-track`, arc `--n-accent`, for all downloads together.
+- **Finished:** a `check` in `--n-success` takes the icon's place, draws itself (0.3 s) and holds for two seconds. With nothing else downloading, the ring closes and turns `--n-success` with it; otherwise it carries on in `--n-accent`. Then the icon returns and the ring fades out.
+- **Failed:** the same with an `x` in `--n-danger`; the ring stays where it stopped and turns `--n-danger`. A cancelled download shows no mark: the ring just goes.
+- **Several at once:** a mark on show is held for two seconds from the latest download to end, without drawing again. A download that starts under a mark dips once the mark has gone, if it is still going.
+- A visually hidden `role="status"` beside the button says the same for screen readers ("Download started: …", "Download complete: …", "Download failed: …").
+- Under reduced motion the icon and the ring still change, because they show state, but nothing dips, draws, scales or fades.
+- The dip moves the arrow of Lucide's `download` (its `polyline` and `line`), and the draw is sized to the path of `check` (22.6 long). Check both when the Lucide version changes.
 
 **Address field** — 32 px, `--n-card`, `--n-r-control`, `--n-field-shadow`; focused: `--n-focus-ring-field`. 14 px text.
 
@@ -319,7 +332,7 @@ Pair `.btn-icon` with `.btn-ghost` for its hover fill; the container sets the sp
 - Badge (`.badge`): 22 px, `0 8px`, `--n-r-badge`, `--n-fill`, 12 px `--n-text-2`, an optional 12 px icon 5 px from the label. Never a colour per category. `.badge-sm` is the 18 px, `0 7px`, 11 px 600 neutral tag ("Recommended"). A state badge (`.badge-success`, `.badge-warning`, `.badge-danger`) is a 20 px, `0 7px`, 11 px 600 tag in a soft pair (`--n-success` on `--n-success-soft`, and so on), like the Release / Dev build badge on About.
 - Keycaps (`.keycap`): 20 px tall, min-width 20, `0 5px`, `--n-r-key`, `--n-fill-2`, 11 px 500 `--n-text-2` in the system sans stack, one keycap per key, no border, shadow or margin. Put a row of caps in a flex container 4 px apart.
 - Favicon fallback (`.favicon-tile`): wherever a site icon can be missing (the tab strip, ⌘K, ⌘O, the URL autocomplete, History, Bookmarks, New Tab, Site Permissions, recently closed tabs), its slot shows a tile: `--n-text-3`, the first letter of the host without `www.` in 11 px 600 `--n-on-accent`, `--n-r-icon` corners, sized to the slot (16 px; 28 px with a 17 px letter on New Tab's tiles). The real icon takes its place once it loads, and a failed load brings the tile back. The letter and the swap come from `FaviconTile` (`src/renderer/common/favicon-tile.ts`); don't copy them. Never a globe, a window icon or an empty slot. Downloads keep their file-type icons.
-- Progress bar (`.progress-track` holding a `.progress-fill`): 4 px, track `--n-track`, fill `--n-accent`, both `--n-r-key`. Download ring: 2 px.
+- Progress bar (`.progress-track` holding a `.progress-fill`): 4 px, track `--n-track`, fill `--n-accent`, both `--n-r-key`. Download ring: 2 px (§4.1).
 - Tooltip (`.tooltip` + `.tooltip-text`): a small popover in the menu material (`--n-menu-bg`, `--n-menu-blur`, `--n-menu-shadow`), `--n-r-control`, 24 px tall: one line of 12 px `--n-text-1` on a 14 px line inside `5px 9px` padding, 8 px above the element it describes. The tight line and the 5 / 9 px padding are deliberate exceptions to §3.6 and §3.7. A confirmation that appears after an action ("Copied" on About) is a dark status bubble instead: `--n-text-1` fill, `--n-on-accent` 11 px text, `4px 8px`, `--n-r-control`.
 - Toast (`.toast`, inside a persistent `role="status"` container that's in the page from load, so screen readers announce it): the page-wide form of the status bubble, for a short message after an action that isn't tied to one control ("Startup page added" in Settings, or why an entry was rejected). `--n-text-1` fill, 13 px 500 `--n-on-accent` text on an 18 px line, `8px 16px`, `--n-r-panel`, no shadow; centred 24 px above the bottom edge at `--z-toast`, as wide as its message up to the 24 px side gutters (a longer message wraps, breaking a long URL anywhere). It rises 8 px and fades in over 180 ms (none under reduced motion), and shows one at a time: a new toast replaces the old one.
 - The `hidden` attribute always wins: `global.css` sets `[hidden] { display: none !important }`, so a page's `display` rule can't reveal a hidden element. Show and hide with `el.hidden`; an `<svg>` (a Lucide icon included) has no `hidden` property, so it takes `el.toggleAttribute('hidden', …)`.
