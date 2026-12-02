@@ -1300,7 +1300,7 @@ export abstract class AppWindowManager {
 
         const view = tab.getWebContentsViewInstance();
         if (!view) return; // Tab is suspended
-        const isMuted = view.webContents.isAudioMuted();
+        const isMuted = tab.getIsMuted();
 
         // Items read the tab's webContents when clicked: the page can close
         // the tab (window.close()) while the menu is open.
@@ -1351,9 +1351,9 @@ export abstract class AppWindowManager {
           },
           { type: 'separator' },
           {
-            label: isMuted ? 'Unmute Site' : 'Mute Site',
+            label: isMuted ? 'Unmute Tab' : 'Mute Tab',
             click: () => {
-              tab.getLiveWebContents()?.setAudioMuted(!isMuted);
+              tab.setMuted(!isMuted);
             },
           },
           { type: 'separator' },
