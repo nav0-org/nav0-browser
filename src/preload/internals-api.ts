@@ -614,7 +614,7 @@ export function init() {
         callback(tab)
       );
     },
-    onTabClosed: (callback: (data: { id: string }) => void) => {
+    onTabClosed: (callback: (data: { id: string; nextActivatedByMain?: boolean }) => void) => {
       ipcRenderer.on(MainToRendererEventsForBrowserIPC.TAB_CLOSED, (_event, data) =>
         callback(data)
       );

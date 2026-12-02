@@ -239,7 +239,9 @@ declare global {
         }) => void
       ) => void;
       onTabActivated: (callback: (tab: { id: string; url: string }) => void) => void;
-      onTabClosed: (callback: (data: { id: string }) => void) => void;
+      onTabClosed: (
+        callback: (data: { id: string; nextActivatedByMain?: boolean }) => void
+      ) => void;
       onTabTitleUpdated: (callback: (data: { id: string; title: string }) => void) => void;
       onTabUrlUpdated: (
         callback: (data: {

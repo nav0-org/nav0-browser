@@ -75,6 +75,9 @@ export class AppWindow {
   private resolveReady: () => void;
   private _desiredFullScreen = false;
   private options: AppWindowOptions;
+  private focusPageOnReturnPending = false;
+  // Long enough for the click that brings a window back to focus what it hit.
+  private static readonly FOCUS_ON_RETURN_DELAY_MS = 100;
 
   constructor(isPrivate = false, database: DB, options: AppWindowOptions = {}) {
     this.isPrivate = isPrivate;
@@ -599,7 +602,10 @@ export class AppWindow {
     return closedRecord;
   }
 
-  async activateTab(id: string, isUserInitiated = true): Promise<void> {
+  // focusPage false leaves focus alone: focusing a page's webContents also
+  // focuses its window (Electron does that on macOS and Linux, Chromium on
+  // Windows), which on macOS switches to the window's Space.
+  async activateTab(id: string, isUserInitiated = true, focusPage = true): Promise<void> {
     // A tab that has already closed (a request that crossed its close, or a
     // stale ⌘O entry) changes nothing: the current tab stays on screen.
     if (!this.tabs.has(id)) return;
@@ -672,7 +678,9 @@ export class AppWindow {
       // Only focus tab if find bar is not visible. When the find bar was
       // restored for this tab, focus the chrome WebContents instead so its
       // findInput.focus() can actually land in the search field.
-      if (!this.isFindInPageVisible()) {
+      if (!focusPage) {
+        // Left alone.
+      } else if (!this.isFindInPageVisible()) {
         tab.getWebContentsViewInstance()?.webContents.focus();
       } else {
         this.browserWindowInstance.webContents.focus();
@@ -790,7 +798,13 @@ export class AppWindow {
     // the new window), and its find bar ends here.
     this.hidePermissionPrompt(id);
     this.findInPageState.delete(id);
+    // The tab that takes over as the active one, as the strip picks it when
+    // a tab closes: the one before, or the next for the first.
+    let next: string | null = null;
     if (id === this.activeTabId) {
+      const ids = Array.from(this.tabs.keys());
+      const at = ids.indexOf(id);
+      next = ids[at > 0 ? at - 1 : at + 1] ?? null;
       if (this.isFindInPageVisible()) this.findInPageManager.hide();
       tab.pauseActiveTime();
       const view = tab.getWebContentsViewInstance();
@@ -800,10 +814,50 @@ export class AppWindow {
       this.activeTabId = null;
     }
     this.tabs.delete(id);
+    // Activated here, without focus: the strip would ask for it, and that
+    // focuses the page, pulling this window in front of the one the tab went
+    // to (on macOS, back to this window's Space). The page gets the focus
+    // when the user comes back to the window.
     this.browserWindowInstance.webContents.send(MainToRendererEventsForBrowserIPC.TAB_CLOSED, {
       id,
+      nextActivatedByMain: !!next,
     });
+    if (next) {
+      void this.activateTab(next, false, false);
+      this.focusPageOnReturn();
+    }
     return tab;
+  }
+
+  // The next time the user comes back to this window, its active page takes
+  // the focus, as it would have had it. Not if the user came back by clicking
+  // into the address or find field, or an overlay is open. See detachTab().
+  private focusPageOnReturn(): void {
+    const browserWindow = this.browserWindowInstance;
+    if (!browserWindow || this.focusPageOnReturnPending) return;
+    this.focusPageOnReturnPending = true;
+    browserWindow.once('focus', () => {
+      this.focusPageOnReturnPending = false;
+      // Once a click that brought the window back has placed its focus.
+      setTimeout(async () => {
+        const win = this.browserWindowInstance;
+        const page = this.getActiveTab()?.getLiveWebContents();
+        if (!win || !win.isFocused() || !page || page.isFocused()) return;
+        if (this.unifiedOverlayManager?.hasAnyVisible()) return;
+        if (win.webContents.isFocused()) {
+          let typing = true;
+          try {
+            typing = await win.webContents.executeJavaScript(
+              `(() => { const el = document.activeElement; return !!el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable); })()`
+            );
+          } catch {
+            // The chrome is going: leave it.
+          }
+          if (typing) return;
+        }
+        if (this.browserWindowInstance?.isFocused() && !page.isDestroyed()) page.focus();
+      }, AppWindow.FOCUS_ON_RETURN_DELAY_MS);
+    });
   }
 
   // Takes in a tab another window let go of (detachTab()), page and all, and

@@ -331,11 +331,16 @@ export class BrowserTabManager {
     });
 
     // Tab closed
-    window.BrowserAPI.onTabClosed((data: { id: string }) => {
+    window.BrowserAPI.onTabClosed((data: { id: string; nextActivatedByMain?: boolean }) => {
       let newActiveTabId;
       // The tab we handed over to can close before main activates it (two tabs
-      // closing at once, Close Other Tabs): hand over again from there.
-      if (data.id === this.activeTabId || data.id === this.pendingActiveTabId) {
+      // closing at once, Close Other Tabs): hand over again from there. A tab
+      // that moved to another window leaves main to pick the next one (asking
+      // for it here would focus this window: see AppWindow.detachTab()).
+      if (
+        !data.nextActivatedByMain &&
+        (data.id === this.activeTabId || data.id === this.pendingActiveTabId)
+      ) {
         const oldTabIndex = this.tabs.findIndex((tab) => tab.id === data.id);
         if (oldTabIndex === 0 && this.tabs.length > 1) {
           newActiveTabId = this.tabs[1].id;
