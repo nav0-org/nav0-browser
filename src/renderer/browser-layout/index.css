@@ -450,6 +450,14 @@ body.is-private .tabs-dragging .tab.tab-dragging:not(.active) {
   opacity: 0.4;
 }
 
+/* While a tab is dragged with the system's drag session (macOS), the whole
+   strip takes it: no part of it moves the window, which a drag passing over
+   a window-drag area might not reach. */
+body.tab-drag-incoming .tab-bar,
+body.tab-drag-incoming .tab-bar .tabs-container {
+  -webkit-app-region: no-drag;
+}
+
 /* Where a tab dragged over from another window would drop: an accent
    edge, as in ⌘O. */
 .tab.tab-drop-before {

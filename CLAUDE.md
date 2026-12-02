@@ -390,6 +390,7 @@ When contributing to Nav0, always keep these principles in mind:
 - A built-in page's preload reads `--app-window-id` once, so a moved built-in page gets a fresh view for its new window. Web pages never see their window id.
 - Anything that keys per-window state by tab must cope with a tab changing windows (see `PermissionManager.tabMovedToWindow()`). Never between private and normal windows (separate sessions); private windows only reorder.
 - On a native Wayland session a window can't learn the global pointer position or place itself, so there is no drag preview and no dropping onto another window there; a drop out of the strip still opens a new window.
+- On macOS (normal windows) tabs are dragged with the system's drag session (HTML drag and drop, `draggable` tabs) instead of the pointer-following drag, because only that survives a swipe to another Space or full-screen window: the window a pointer drag starts in leaves the screen and the drag ends. Main broadcasts `TAB_DRAG_ACTIVE` so every normal window's strip accepts the drag (and drops its window-drag areas meanwhile); the strip it's dropped on reports `TAB_DRAG_DROP`; the source strip reports how its drag ended (`TabDragOutcome` in `src/types/tab-drag-types.ts`). The drag carries only a marker format (`TAB_DRAG_MIME_TYPE`), never tab or window ids: pages under the pointer can read it. macOS reports Esc and a drop on nothing alike, so Esc away from the tab's own strip opens it in a new window.
 
 ### Single-instance + CLI
 

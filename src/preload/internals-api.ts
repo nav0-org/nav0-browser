@@ -4,6 +4,7 @@ import {
   RendererToMainEventsForBrowserIPC,
   RendererToMainEventsForDataStoreIPC,
 } from '../constants/app-constants';
+import type { TabDragInfo, TabDragOutcome } from '../types/tab-drag-types';
 
 // A button or link clicked with the mouse gives up focus afterwards, as on
 // macOS. Chromium would leave it focused, and the next key that isn't a
@@ -425,18 +426,7 @@ export function init() {
     },
     // A tab dragged out of the strip (see TabDragManager): main shows it
     // following the pointer and finds the window it's over.
-    tabDragStart: (
-      appWindowId: string,
-      tabId: string,
-      info: {
-        width: number;
-        height: number;
-        grabX: number;
-        grabY: number;
-        windowGrabX: number;
-        windowGrabY: number;
-      }
-    ) => {
+    tabDragStart: (appWindowId: string, tabId: string, info: TabDragInfo) => {
       ipcRenderer.send(RendererToMainEventsForBrowserIPC.TAB_DRAG_START, appWindowId, tabId, info);
     },
     tabDragMove: (appWindowId: string, tabId: string, detached: boolean) => {
@@ -447,8 +437,11 @@ export function init() {
         detached
       );
     },
-    tabDragEnd: (appWindowId: string, tabId: string, drop: boolean) => {
-      ipcRenderer.send(RendererToMainEventsForBrowserIPC.TAB_DRAG_END, appWindowId, tabId, drop);
+    tabDragEnd: (appWindowId: string, tabId: string, outcome: TabDragOutcome) => {
+      ipcRenderer.send(RendererToMainEventsForBrowserIPC.TAB_DRAG_END, appWindowId, tabId, outcome);
+    },
+    tabDragDrop: (appWindowId: string, index: number) => {
+      ipcRenderer.send(RendererToMainEventsForBrowserIPC.TAB_DRAG_DROP, appWindowId, index);
     },
     reportTabDropIndex: (appWindowId: string, index: number) => {
       ipcRenderer.send(RendererToMainEventsForBrowserIPC.TAB_DROP_INDEX, appWindowId, index);
@@ -794,6 +787,11 @@ export function init() {
     },
     onTabDragLeave: (callback: () => void) => {
       ipcRenderer.on(MainToRendererEventsForBrowserIPC.TAB_DRAG_LEAVE, () => callback());
+    },
+    onTabDragActive: (callback: (data: { active: boolean; isPinned: boolean }) => void) => {
+      ipcRenderer.on(MainToRendererEventsForBrowserIPC.TAB_DRAG_ACTIVE, (_event, data) =>
+        callback(data)
+      );
     },
     onFullScreenChanged: (callback: (data: { isFullScreen: boolean }) => void) => {
       ipcRenderer.on(MainToRendererEventsForBrowserIPC.FULLSCREEN_CHANGED, (_event, data) =>

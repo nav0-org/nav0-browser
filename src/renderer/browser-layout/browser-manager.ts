@@ -290,6 +290,7 @@ export class BrowserTabManager {
 
         const newTab = new Tab(tab.id, tab.url, tab.title);
         newTab.createTabElement(this.appWindowId);
+        if (newTab.getTabElement()) this.tabDrag?.prepareTab(newTab.getTabElement());
         // A restored tab that hasn't loaded comes with its icon.
         if (tab.faviconUrl) newTab.updateTabFavicon(tab.faviconUrl);
         const newElement = newTab.getTabElement();
@@ -552,6 +553,10 @@ export class BrowserTabManager {
     });
     window.BrowserAPI.onTabDragLeave(() => {
       this.tabDrag?.clearDropTarget();
+    });
+    // A tab dragged with the system's drag session (macOS), from any window
+    window.BrowserAPI.onTabDragActive((data: { active: boolean; isPinned: boolean }) => {
+      this.tabDrag?.setIncomingDrag(data.active, data.isPinned);
     });
 
     // Reader mode state changed

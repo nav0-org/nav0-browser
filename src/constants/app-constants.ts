@@ -157,6 +157,8 @@ export abstract class RendererToMainEventsForBrowserIPC {
   public static readonly TAB_DRAG_MOVE = 'browser:tab-drag-move';
   public static readonly TAB_DRAG_END = 'browser:tab-drag-end';
   public static readonly TAB_DROP_INDEX = 'browser:tab-drop-index';
+  // A natively dragged tab (macOS) dropped on this window's strip
+  public static readonly TAB_DRAG_DROP = 'browser:tab-drag-drop';
   public static readonly CREATE_NEW_APP_WINDOW = 'browser:create-new-app-window';
   public static readonly CREATE_NEW_PRIVATE_APP_WINDOW = 'browser:create-new-private-app-window';
   public static readonly EXECUTE_JAVASCRIPT = 'browser:execute-javascript';
@@ -272,6 +274,9 @@ export abstract class MainToRendererEventsForBrowserIPC {
   // Another window's tab dragged over this window's strip, and away again
   public static readonly TAB_DRAG_HOVER = 'browser:tab-drag-hover';
   public static readonly TAB_DRAG_LEAVE = 'browser:tab-drag-leave';
+  // A tab is being dragged with the system's drag session, or no longer:
+  // every normal window's strip takes it while it is
+  public static readonly TAB_DRAG_ACTIVE = 'browser:tab-drag-active';
   public static readonly FULLSCREEN_CHANGED = 'browser:fullscreen-changed';
   public static readonly OVERLAY_VISIBILITY_CHANGED = 'browser:overlay-visibility-changed';
   public static readonly FOCUS_URL_BAR = 'browser:focus-url-bar';

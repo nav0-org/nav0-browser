@@ -1,4 +1,5 @@
 import { Tab } from './tab';
+import { TAB_DRAG_MIME_TYPE, TabDragOutcome } from '../../types/tab-drag-types';
 
 // What the drag needs from the strip it works in.
 export interface TabDragHost {
@@ -36,6 +37,15 @@ interface ActiveDrag extends PendingDrag {
   scrollFrame: number | null;
 }
 
+// A tab dragged with the system's drag session (macOS).
+interface NativeDrag {
+  tabId: string;
+  element: HTMLElement;
+  isPinned: boolean;
+  // Dropped in its own strip, at this index among the other tabs.
+  dropIndex: number | null;
+}
+
 // How far the pointer moves before a press on a tab becomes a drag.
 const DRAG_START_DISTANCE = 5;
 // How far past the strip (above or below it, or off the window's sides) the
@@ -51,9 +61,22 @@ const AUTO_SCROLL_MAX_STEP = 12;
 // move one to another window or into a new one (TabDragManager in main does
 // that part). Esc puts the tab back. Also marks where another window's tab
 // would drop when it's dragged over this strip.
+//
+// On macOS (normal windows) a tab is dragged with the system's drag session
+// instead, so the drag survives a swipe to another Space or full-screen
+// window: the system draws the tab under the pointer, the tab waits dimmed in
+// its place, and every normal window's strip (its own too) marks where it
+// would drop and takes the drop itself.
 export class TabDragController {
   private pending: PendingDrag | null = null;
   private drag: ActiveDrag | null = null;
+  private readonly native: boolean;
+  private nativeDrag: NativeDrag | null = null;
+  // A native drag from another window is under way (main says so), and
+  // whether its tab is pinned.
+  private incoming: { isPinned: boolean } | null = null;
+  // The press that may start a native drag was on a close button.
+  private pressedClose = false;
   // The click that ends a drag isn't a click on the tab. Cleared by the next
   // press, so it can't outlive the drag.
   private suppressClick = false;
@@ -62,9 +85,23 @@ export class TabDragController {
   private readonly reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
 
   constructor(private readonly host: TabDragHost) {
+    this.native = host.canDetach && window.BrowserAPI.platform === 'darwin';
     host.container.addEventListener('pointerdown', this.onPointerDown);
     host.container.addEventListener('click', this.onClickCapture, true);
     document.addEventListener('keydown', this.onKeyDown, true);
+    if (this.native) {
+      host.container.addEventListener('dragstart', this.onDragStart);
+      host.strip.addEventListener('dragenter', this.onDragOver);
+      host.strip.addEventListener('dragover', this.onDragOver);
+      host.strip.addEventListener('dragleave', this.onDragLeave);
+      host.strip.addEventListener('drop', this.onDrop);
+      this.tabElements().forEach((el) => this.prepareTab(el));
+    }
+  }
+
+  // A tab element joining the strip: draggable by the system on macOS.
+  prepareTab(element: HTMLElement): void {
+    if (this.native) element.draggable = true;
   }
 
   isDragging(tabId?: string): boolean {
@@ -72,19 +109,41 @@ export class TabDragController {
   }
 
   // Puts the dragged tab back where it was: the strip changed under the drag
-  // (a tab opened, closed or moved).
+  // (a tab opened, closed or moved). A native drag carries on (the system
+  // runs it): only its marker goes, to be placed again on the next move.
   cancel(): void {
     this.pending = null;
     if (this.drag) this.finish(false);
     else this.stopListening();
+    if (this.nativeDrag) this.clearDropTarget();
   }
 
   // Another window's tab is dragged over this strip, x px from the window's
   // left edge: marks where it would drop, and tells main.
   showDropTarget(x: number, isPinned: boolean): void {
     if (this.drag) return;
-    const tabs = this.tabElements();
-    if (tabs.length === 0) return;
+    const index = this.markDropPoint(x, isPinned);
+    if (index !== null) window.BrowserAPI.reportTabDropIndex(this.host.appWindowId, index);
+  }
+
+  // A native drag has started in some window, or ended (main says so): while
+  // it's under way this strip takes it, and none of it moves the window (a
+  // window-drag area might not get the drag's events).
+  setIncomingDrag(active: boolean, isPinned: boolean): void {
+    this.incoming = active ? { isPinned } : null;
+    document.body.classList.toggle('tab-drag-incoming', active);
+    if (!active) this.clearDropTarget();
+  }
+
+  // Marks where a tab dragged to x would drop, among the strip's tabs (all
+  // but except, the tab dragged in its own strip), and returns that index:
+  // within the pinned tabs for a pinned tab, after them for any other.
+  private markDropPoint(x: number, isPinned: boolean, except?: HTMLElement): number | null {
+    const tabs = this.tabElements().filter((t) => t !== except);
+    if (tabs.length === 0) {
+      this.clearDropTarget();
+      return null;
+    }
     const pinnedCount = tabs.filter((t) => t.classList.contains('pinned')).length;
     const [min, max] = isPinned ? [0, pinnedCount] : [pinnedCount, tabs.length];
     let index = max;
@@ -102,7 +161,7 @@ export class TabDragController {
       marker.classList.add(markerClass);
       this.dropMarker = marker;
     }
-    window.BrowserAPI.reportTabDropIndex(this.host.appWindowId, index);
+    return index;
   }
 
   clearDropTarget(): void {
@@ -112,6 +171,11 @@ export class TabDragController {
 
   private onPointerDown = (e: PointerEvent): void => {
     this.suppressClick = false;
+    if (this.native) {
+      // The system starts the drag (dragstart); a press on × never does.
+      this.pressedClose = !!(e.target as HTMLElement).closest('.tab-close');
+      return;
+    }
     if (e.button !== 0 || e.pointerType === 'touch' || this.drag || this.pending) return;
     // Control-click is the context menu on macOS.
     if (e.ctrlKey && window.BrowserAPI.platform === 'darwin') return;
@@ -311,9 +375,13 @@ export class TabDragController {
   // Moves the dragged tab in the DOM, and lets the tabs it passed slide to
   // their new places from where they were drawn.
   private slideOthers(move: () => void): void {
-    const drag = this.drag;
-    if (!drag) return;
-    const others = this.tabElements().filter((t) => t !== drag.element);
+    if (this.drag) this.slideTabs(move, this.drag.element);
+  }
+
+  // Moves tabs in the DOM, and lets every tab but except slide to its new
+  // place from where it was drawn.
+  private slideTabs(move: () => void, except: HTMLElement | null): void {
+    const others = this.tabElements().filter((t) => t !== except);
     const drawnAt = new Map(others.map((t) => [t, t.getBoundingClientRect().left]));
     move();
     if (this.reducedMotion.matches) return;
@@ -426,8 +494,122 @@ export class TabDragController {
     }
 
     if (this.host.canDetach) {
-      window.BrowserAPI.tabDragEnd(this.host.appWindowId, drag.tabId, drop && drag.detached);
+      const outcome: TabDragOutcome = drop && drag.detached ? 'drop' : 'cancel';
+      window.BrowserAPI.tabDragEnd(this.host.appWindowId, drag.tabId, outcome);
     }
+  }
+
+  // --- Native drag (macOS) ---
+
+  private onDragStart = (e: DragEvent): void => {
+    const element = (e.target as HTMLElement).closest?.('.tab') as HTMLElement | null;
+    const tabId = element?.dataset.tabId;
+    const tab = tabId ? this.host.getTabs().find((t) => t.id === tabId) : undefined;
+    if (
+      !element ||
+      !tab ||
+      !e.dataTransfer ||
+      this.pressedClose ||
+      element.parentElement !== this.host.container
+    ) {
+      e.preventDefault();
+      return;
+    }
+    const rect = element.getBoundingClientRect();
+    const grabX = Math.min(Math.max(e.clientX - rect.left, 0), rect.width);
+    const grabY = Math.min(Math.max(e.clientY - rect.top, 0), rect.height);
+    e.dataTransfer.effectAllowed = 'move';
+    // Nothing about the tab: pages the drag passes over can read it.
+    e.dataTransfer.setData(TAB_DRAG_MIME_TYPE, 'tab');
+    e.dataTransfer.setDragImage(element, grabX, grabY);
+    this.nativeDrag = { tabId: tab.id, element, isPinned: tab.isPinned, dropIndex: null };
+    element.addEventListener('dragend', this.onDragEnd, { once: true });
+    // Dimmed in its place once the system has taken its picture.
+    window.requestAnimationFrame(() => {
+      if (this.nativeDrag?.element === element) element.classList.add('tab-drag-detached');
+    });
+    window.BrowserAPI.tabDragStart(this.host.appWindowId, tab.id, {
+      width: rect.width,
+      height: rect.height,
+      grabX,
+      grabY,
+      windowGrabX: this.firstSlotLeft() + grabX,
+      windowGrabY: rect.top + grabY,
+      native: true,
+    });
+  };
+
+  // Whether this strip takes the drag, and if so whether its tab is pinned:
+  // this window's own tab, or another window's while main says one is
+  // dragged.
+  private draggedTabPinned(e: DragEvent): boolean | null {
+    if (!e.dataTransfer || !Array.from(e.dataTransfer.types).includes(TAB_DRAG_MIME_TYPE)) {
+      return null;
+    }
+    if (this.nativeDrag) return this.nativeDrag.isPinned;
+    return this.incoming ? this.incoming.isPinned : null;
+  }
+
+  private onDragOver = (e: DragEvent): void => {
+    const isPinned = this.draggedTabPinned(e);
+    if (isPinned === null) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'move';
+    this.markDropPoint(e.clientX, isPinned, this.nativeDrag?.element);
+  };
+
+  // Out of the strip (not just onto another of its elements): no marker.
+  private onDragLeave = (e: DragEvent): void => {
+    const to = e.relatedTarget as Node | null;
+    if (to && this.host.strip.contains(to)) return;
+    this.clearDropTarget();
+  };
+
+  private onDrop = (e: DragEvent): void => {
+    const isPinned = this.draggedTabPinned(e);
+    if (isPinned === null) return;
+    e.preventDefault();
+    const own = this.nativeDrag;
+    const index = this.markDropPoint(e.clientX, isPinned, own?.element);
+    this.clearDropTarget();
+    if (own) {
+      // Moved when the drag ends, just after.
+      own.dropIndex = index;
+      return;
+    }
+    if (index !== null) window.BrowserAPI.tabDragDrop(this.host.appWindowId, index);
+  };
+
+  private onDragEnd = (e: DragEvent): void => {
+    const drag = this.nativeDrag;
+    if (!drag || e.currentTarget !== drag.element) return;
+    this.nativeDrag = null;
+    this.clearDropTarget();
+    drag.element.classList.remove('tab-drag-detached');
+    let outcome: TabDragOutcome;
+    if (drag.dropIndex !== null) {
+      this.moveWithin(drag.element, drag.dropIndex);
+      outcome = 'cancel';
+    } else {
+      // macOS reports Esc and a drop where nothing takes a tab alike: main
+      // puts the tab back if the pointer is over its strip.
+      const claimed = !!e.dataTransfer && e.dataTransfer.dropEffect !== 'none';
+      outcome = claimed ? 'claimed' : 'unclaimed';
+    }
+    window.BrowserAPI.tabDragEnd(this.host.appWindowId, drag.tabId, outcome);
+  };
+
+  // A tab dropped in its own strip: to index among the others, the tabs
+  // sliding to their new places.
+  private moveWithin(element: HTMLElement, index: number): void {
+    if (element.parentElement !== this.host.container) return;
+    const others = this.tabElements().filter((t) => t !== element);
+    if (others.length === 0) return;
+    const reference = index < others.length ? others[index] : others[others.length - 1];
+    const before = index < others.length ? reference : reference.nextElementSibling;
+    if (before === element || element.nextElementSibling === before) return;
+    this.slideTabs(() => this.host.container.insertBefore(element, before), null);
+    this.host.commitOrder(this.currentOrder());
   }
 
   private stopListening(): void {

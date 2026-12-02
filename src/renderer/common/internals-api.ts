@@ -1,4 +1,5 @@
 import type { BrowsingHistorySummary } from '../../types/browsing-history-record';
+import type { TabDragInfo, TabDragOutcome } from '../../types/tab-drag-types';
 
 export {};
 
@@ -154,20 +155,10 @@ declare global {
         targetWindowId: string
       ) => Promise<{ success: boolean }>;
       reorderTabs: (windowId: string, orderedIds: string[]) => Promise<{ success: boolean }>;
-      tabDragStart: (
-        appWindowId: string,
-        tabId: string,
-        info: {
-          width: number;
-          height: number;
-          grabX: number;
-          grabY: number;
-          windowGrabX: number;
-          windowGrabY: number;
-        }
-      ) => void;
+      tabDragStart: (appWindowId: string, tabId: string, info: TabDragInfo) => void;
       tabDragMove: (appWindowId: string, tabId: string, detached: boolean) => void;
-      tabDragEnd: (appWindowId: string, tabId: string, drop: boolean) => void;
+      tabDragEnd: (appWindowId: string, tabId: string, outcome: TabDragOutcome) => void;
+      tabDragDrop: (appWindowId: string, index: number) => void;
       reportTabDropIndex: (appWindowId: string, index: number) => void;
       getAboutInfo: () => Promise<{
         appVersion: string;
@@ -329,6 +320,7 @@ declare global {
       onTabsReordered: (callback: (data: { order: string[] }) => void) => void;
       onTabDragHover: (callback: (data: { x: number; isPinned: boolean }) => void) => void;
       onTabDragLeave: (callback: () => void) => void;
+      onTabDragActive: (callback: (data: { active: boolean; isPinned: boolean }) => void) => void;
       onFullScreenChanged: (callback: (data: { isFullScreen: boolean }) => void) => void;
       onOverlayVisibilityChanged: (
         callback: (data: { type: string; visible: boolean; returnFocus?: boolean }) => void

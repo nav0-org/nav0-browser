@@ -5,26 +5,18 @@ import {
 } from '../../constants/app-constants';
 import { AppWindow } from './app-window';
 import { AppWindowManager } from './app-window-manager';
-
-// The tab as the strip measured it when the drag began.
-interface TabDragInfo {
-  // The tab's size in the strip.
-  width: number;
-  height: number;
-  // Where the pointer holds the tab, from its top-left corner.
-  grabX: number;
-  grabY: number;
-  // Where the pointer would hold the tab as a new window's first tab, from
-  // the window's top-left corner: a window opened by a drop puts its tab
-  // under the pointer.
-  windowGrabX: number;
-  windowGrabY: number;
-}
+import type { TabDragInfo, TabDragOutcome } from '../../types/tab-drag-types';
 
 interface TabDragSession {
   sourceWindowId: string;
   tabId: string;
   info: TabDragInfo;
+  // Dragged with the system's drag session (macOS): the strips take the drop
+  // themselves, and nothing here follows the pointer.
+  native: boolean;
+  // Something took a native drop that no strip has claimed yet: waiting a
+  // moment for the strip's word (TAB_DRAG_DROP) before giving up.
+  claimTimer: ReturnType<typeof setTimeout> | null;
   // The pointer is out of the source window's strip: a drop moves the tab to
   // another window, or into a new one.
   detached: boolean;
@@ -41,10 +33,22 @@ interface TabDragSession {
 // it moves with its page running: onto another window's strip, into that
 // window where it's dropped; anywhere else, into a new window of the source
 // window's size, where it's dropped. Private windows only reorder.
+//
+// On macOS a tab is dragged with the system's drag session instead, the one
+// Finder and Safari use: it carries on when the user swipes to another Space
+// or full-screen window, which a drag the strip follows itself can't (the
+// window it started in leaves the screen and the drag ends). The system draws
+// the tab under the pointer, and the strip the tab is dropped on reports the
+// drop itself (TAB_DRAG_DROP).
 export abstract class TabDragManager {
   // The tab strip's height (.tab-bar in browser-layout/index.css): a drop
   // above this line in a window's content area lands in its strip.
   private static readonly STRIP_HEIGHT = 40;
+  // How far past its own strip a native drag can end and still count as put
+  // back (tab-drag.ts takes a tab out of the strip at the same distance).
+  private static readonly DETACH_DISTANCE = 24;
+  // How long a claimed native drop waits for the strip that took it.
+  private static readonly CLAIM_WAIT_MS = 1000;
   // --n-toolbar, which the preview paints: no white flash before it has.
   private static readonly PREVIEW_BACKGROUND = '#f6f6f7';
   private static session: TabDragSession | null = null;
@@ -62,8 +66,8 @@ export abstract class TabDragManager {
     );
     ipcMain.on(
       RendererToMainEventsForBrowserIPC.TAB_DRAG_END,
-      (event, appWindowId: string, tabId: string, drop: boolean) => {
-        TabDragManager.end(event, appWindowId, tabId, drop).catch((e) =>
+      (event, appWindowId: string, tabId: string, outcome: TabDragOutcome) => {
+        TabDragManager.end(event, appWindowId, tabId, outcome).catch((e) =>
           console.error('Failed to drop the dragged tab:', e)
         );
       }
@@ -72,6 +76,14 @@ export abstract class TabDragManager {
       RendererToMainEventsForBrowserIPC.TAB_DROP_INDEX,
       (event, appWindowId: string, index: number) =>
         TabDragManager.dropIndex(event, appWindowId, index)
+    );
+    ipcMain.on(
+      RendererToMainEventsForBrowserIPC.TAB_DRAG_DROP,
+      (event, appWindowId: string, index: number) => {
+        TabDragManager.nativeDrop(event, appWindowId, index).catch((e) =>
+          console.error('Failed to drop the dragged tab:', e)
+        );
+      }
     );
   }
 
@@ -125,6 +137,7 @@ export abstract class TabDragManager {
     TabDragManager.finish();
     const width = Math.round(Math.min(Math.max(info.width, 24), 480));
     const height = Math.round(Math.min(Math.max(info.height, 24), 64));
+    const native = info.native === true;
     TabDragManager.session = {
       sourceWindowId: appWindowId,
       tabId,
@@ -136,11 +149,18 @@ export abstract class TabDragManager {
         windowGrabX: info.windowGrabX,
         windowGrabY: info.windowGrabY,
       },
+      native,
+      claimTimer: null,
       detached: false,
       target: null,
       preview: null,
       previewLoaded: false,
     };
+    // Every normal window's strip takes the tab while it's dragged, wherever
+    // the user takes it.
+    if (native) {
+      TabDragManager.broadcastActive(true, !!window.getTabById(tabId)?.getIsPinned());
+    }
   }
 
   private static move(
@@ -150,7 +170,7 @@ export abstract class TabDragManager {
     detached: boolean
   ): void {
     const session = TabDragManager.currentSession(event, appWindowId, tabId);
-    if (!session) return;
+    if (!session || session.native) return;
     const source = AppWindowManager.getWindowById(appWindowId);
     const tab = source?.getTabById(tabId);
     if (!source || !tab) {
@@ -188,13 +208,17 @@ export abstract class TabDragManager {
     event: Electron.IpcMainEvent,
     appWindowId: string,
     tabId: string,
-    drop: boolean
+    outcome: TabDragOutcome
   ): Promise<void> {
     const session = TabDragManager.currentSession(event, appWindowId, tabId);
     if (!session) return;
+    if (session.native) {
+      TabDragManager.endNative(session, outcome);
+      return;
+    }
     const lastTarget = session.target;
     TabDragManager.finish();
-    if (!drop) return;
+    if (outcome !== 'drop') return;
     const source = AppWindowManager.getWindowById(appWindowId);
     if (!source || source.isPrivate || !source.getTabById(tabId)) return;
 
@@ -216,6 +240,74 @@ export abstract class TabDragManager {
     );
   }
 
+  // A native drag has ended in its own strip. Claimed by something, it waits
+  // for the strip that took it (its TAB_DRAG_DROP can come just after); if it
+  // was a page or another app, the tab stays. Unclaimed, it was let go where
+  // nothing takes a tab: back in place over its own strip (or after Esc there),
+  // in a new window anywhere else.
+  private static endNative(session: TabDragSession, outcome: TabDragOutcome): void {
+    if (outcome === 'claimed') {
+      if (session.claimTimer) return;
+      session.claimTimer = setTimeout(() => {
+        if (TabDragManager.session === session) TabDragManager.finish();
+      }, TabDragManager.CLAIM_WAIT_MS);
+      return;
+    }
+    TabDragManager.finish();
+    if (outcome !== 'unclaimed') return;
+    const source = AppWindowManager.getWindowById(session.sourceWindowId);
+    const sourceWindow = source?.getBrowserWindowInstance();
+    if (!source || !sourceWindow || source.isPrivate || !source.getTabById(session.tabId)) return;
+    const cursor = screen.getCursorScreenPoint();
+    const content = sourceWindow.getContentBounds();
+    const reach = TabDragManager.DETACH_DISTANCE;
+    const overOwnStrip = TabDragManager.contains(
+      {
+        x: content.x - reach,
+        y: content.y - reach,
+        width: content.width + 2 * reach,
+        height: TabDragManager.STRIP_HEIGHT + 2 * reach,
+      },
+      cursor
+    );
+    if (overOwnStrip) return;
+    AppWindowManager.moveTabToNewWindow(
+      source,
+      session.tabId,
+      TabDragManager.newWindowBounds(source, cursor, session.info)
+    );
+  }
+
+  // A natively dragged tab was dropped on this window's strip, at index.
+  private static async nativeDrop(
+    event: Electron.IpcMainEvent,
+    appWindowId: string,
+    index: number
+  ): Promise<void> {
+    const session = TabDragManager.session;
+    if (!session?.native) return;
+    const target = TabDragManager.chromeWindow(event, appWindowId);
+    if (!target || target.isPrivate) return;
+    const source = AppWindowManager.getWindowById(session.sourceWindowId);
+    const tabId = session.tabId;
+    TabDragManager.finish();
+    if (!source || source === target) return;
+    const at = Number.isInteger(index) && index >= 0 ? index : undefined;
+    await AppWindowManager.moveTabToWindow(source, tabId, target, at);
+  }
+
+  private static broadcastActive(active: boolean, isPinned: boolean): void {
+    for (const window of AppWindowManager.getWindows()) {
+      if (window.isPrivate) continue;
+      window
+        .getBrowserWindowInstance()
+        ?.webContents.send(MainToRendererEventsForBrowserIPC.TAB_DRAG_ACTIVE, {
+          active,
+          isPinned,
+        });
+    }
+  }
+
   // The hovered window's strip says where the tab would go.
   private static dropIndex(event: Electron.IpcMainEvent, appWindowId: string, index: number): void {
     const target = TabDragManager.session?.target;
@@ -224,14 +316,18 @@ export abstract class TabDragManager {
     target.index = Number.isInteger(index) && index >= 0 ? index : null;
   }
 
-  // Ends the drag: the preview goes, and the hovered strip drops its marker.
+  // Ends the drag: the preview goes, and the hovered strip drops its marker
+  // (every strip stops taking a native drag).
   private static finish(): void {
     const session = TabDragManager.session;
     if (!session) return;
     TabDragManager.session = null;
+    if (session.claimTimer) clearTimeout(session.claimTimer);
+    session.claimTimer = null;
     TabDragManager.setTarget(session, null);
     if (session.preview && !session.preview.isDestroyed()) session.preview.destroy();
     session.preview = null;
+    if (session.native) TabDragManager.broadcastActive(false, false);
   }
 
   // The window in front at the pointer, if the pointer is over its strip and
