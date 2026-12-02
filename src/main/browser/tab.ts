@@ -1876,6 +1876,40 @@ export class Tab {
     this.loadURL(url);
   }
 
+  // Reload and Hard Reload from the tab's own menu, which a suspended tab has
+  // too. It has no page to reload, so loading it is its reload: it loads where
+  // it is, in the background, like a tab opened there.
+  reload(): void {
+    if (this._destroyed) return;
+    if (this.isSuspended) {
+      this.unsuspend();
+      return;
+    }
+    this.getLiveWebContents()?.reload();
+  }
+
+  hardReload(): void {
+    if (this._destroyed) return;
+    const webContents = this.getLiveWebContents();
+    if (!webContents && !this.isSuspended) return;
+    const webSession = session.fromPartition(this.partitionSetting);
+    // Fire cache clearing without awaiting: the reload bypasses the HTTP cache
+    // itself, and awaiting these can hang and keep it from ever running.
+    try {
+      const origin = new URL(webContents ? webContents.getURL() : this.url).origin;
+      webSession.clearStorageData({ origin }).catch(() => {});
+    } catch (_) {
+      /* origin may not be parseable */
+    }
+    webSession.clearCache().catch(() => {});
+    webSession.clearCodeCaches({}).catch(() => {});
+    if (webContents) {
+      webContents.reloadIgnoringCache();
+    } else {
+      this.unsuspend();
+    }
+  }
+
   // Back and Forward take Chromium's step, which passes over the entries a
   // page added without the user (to keep them from leaving), and pass over
   // certificate warnings' data: entries: they aren't pages, and showing one
