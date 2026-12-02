@@ -1,6 +1,7 @@
 import { AppWindowManager } from './browser/app-window-manager';
+import { COSMETIC_FILTER_SELECTORS } from './ad-blocker/ad-block-lists';
 
-// Lightweight HTTP server for perf tests.
+// Lightweight HTTP server for the perf and compatibility tests.
 // Activated when REMOTE_DEBUGGING_PORT env var is set.
 export function startTestControlServer(port: number): void {
   // eslint-disable-next-line @typescript-eslint/no-var-requires
@@ -12,6 +13,13 @@ export function startTestControlServer(port: number): void {
       if (req.method === 'GET' && req.url === '/status') {
         const win = AppWindowManager.getActiveWindow();
         res.end(JSON.stringify({ ready: true, hasWindow: !!win }));
+        return;
+      }
+
+      // The cosmetic selector list, so the compatibility harness can report
+      // which page elements the ad blocker hid without duplicating the list.
+      if (req.method === 'GET' && req.url === '/adblock-selectors') {
+        res.end(JSON.stringify({ selectors: COSMETIC_FILTER_SELECTORS }));
         return;
       }
 

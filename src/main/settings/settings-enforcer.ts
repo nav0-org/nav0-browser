@@ -13,6 +13,8 @@ import {
   USER_AGENT_PRESETS,
 } from '../../types/settings-types';
 import { AD_BLOCK_DOMAINS, AD_URL_PATTERNS } from '../ad-blocker/ad-block-lists';
+import { isImaSdkLoaderUrl } from '../ad-blocker/ima-stub';
+import { IMA_STUB_URL, installStubProtocol } from '../ad-blocker/stub-protocol';
 import { applyClientHints, alignUAWithRealChromeVersion } from '../browser/ua-switcher';
 
 export abstract class SettingsEnforcer {
@@ -361,6 +363,10 @@ export abstract class SettingsEnforcer {
     const browsingSes = session.fromPartition(PartitionNames.BROWSING);
     const privateSes = session.fromPartition(PartitionNames.PRIVATE);
 
+    // Serves the stand-in resources that blocked requests are redirected to.
+    installStubProtocol(browsingSes);
+    installStubProtocol(privateSes);
+
     if (!settings.adBlockerEnabled) {
       browsingSes.webRequest.onBeforeRequest(null);
       privateSes.webRequest.onBeforeRequest(null);
@@ -385,8 +391,9 @@ export abstract class SettingsEnforcer {
         const url = new URL(details.url);
         const hostname = url.hostname;
 
-        // Check allowed sites (per-site disable)
-        const topFrameUrl = details.frame?.url || details.referrer || '';
+        // Check allowed sites (per-site disable). Judge by the top frame so a
+        // site's own iframes are covered by its exemption too.
+        const topFrameUrl = details.frame?.top?.url || details.frame?.url || details.referrer || '';
         let topHostname = '';
         if (topFrameUrl) {
           try {
@@ -406,6 +413,39 @@ export abstract class SettingsEnforcer {
           }
         }
 
+        // Never cancel a top-level navigation. The user asked for this page,
+        // and if its host is on the blocklist (an analytics vendor's own
+        // website, say) they still get to see it.
+        if (details.resourceType === 'mainFrame') {
+          callback({});
+          return;
+        }
+
+        // First-party requests are never blocked, where "first-party" means
+        // the same registrable domain rather than the same host:
+        // www.example.com loading from cdn.example.com or api.example.com is
+        // the site loading itself. The generic URL patterns below (/banner/,
+        // /tracking/, /popup/ ...) exist to catch third-party ad URLs and
+        // produce false positives on a site's own assets: hero banners on a
+        // CDN host, shipment-tracking APIs, Bitrix CMS popup components.
+        if (
+          topHostname &&
+          SettingsEnforcer.getRegistrableDomain(topHostname) ===
+            SettingsEnforcer.getRegistrableDomain(hostname)
+        ) {
+          callback({});
+          return;
+        }
+
+        // Serve a neutered IMA SDK instead of cancelling the request: players
+        // that hard-depend on google.ima then play content rather than hang
+        // on a failed SDK load. This runs before the domain check because
+        // imasdk.googleapis.com is on the blocklist.
+        if (isImaSdkLoaderUrl(url)) {
+          callback({ redirectURL: IMA_STUB_URL });
+          return;
+        }
+
         // Check if hostname matches any blocked domain
         for (const domain of SettingsEnforcer.adBlockDomains) {
           if (hostname === domain || hostname.endsWith('.' + domain)) {
@@ -414,24 +454,10 @@ export abstract class SettingsEnforcer {
           }
         }
 
-        // Skip generic URL pattern matching for first-party (same-host)
-        // requests. The patterns are designed to catch third-party ad URLs
-        // and produce false positives on legitimate site assets whose paths
-        // happen to contain generic words like "popup", "banner", or "ads"
-        // (e.g. Bitrix CMS components served under /.../popup/script.js).
-        if (topHostname && topHostname === hostname) {
-          callback({});
-          return;
-        }
-
         // Check URL path patterns for ad-related content
         const urlString = details.url;
         for (const pattern of AD_URL_PATTERNS) {
           if (pattern.test(urlString)) {
-            // Don't block navigations to avoid breaking page loads
-            if (details.resourceType === 'mainFrame') {
-              break;
-            }
             callback({ cancel: true });
             return;
           }

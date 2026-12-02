@@ -7,6 +7,7 @@ import { DownloadManager } from './browser/download-manager';
 import { SessionManager } from './browser/session-manager';
 import { SettingsEnforcer } from './settings/settings-enforcer';
 import { configureUserAgentFallback } from './browser/ua-switcher';
+import { registerStubSchemePrivileges } from './ad-blocker/stub-protocol';
 import { startTestControlServer } from './test-control-server';
 import { CLIArgs, hasCLIOverride, parseCLIArgs } from './cli/cli-args';
 
@@ -41,6 +42,10 @@ process.on('unhandledRejection', (reason: unknown) => {
 // Cloudflare Turnstile) don't flag webContents we haven't explicitly configured.
 // Must run before any BrowserWindow / WebContentsView is created.
 configureUserAgentFallback();
+
+// The ad blocker's stub scheme (nav0-stub://) has to be registered as
+// privileged before the app is ready.
+registerStubSchemePrivileges();
 
 // Isolate dev from the installed Nav0 so the two don't share the same userData
 // directory (cookie store, history DB, settings). Lets you run both side-by-side

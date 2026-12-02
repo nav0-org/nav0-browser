@@ -20,11 +20,7 @@ import { PermissionManager } from './permission-manager';
 import { ReaderModeManager, ReaderModeState } from './reader-mode-manager';
 import { DataStoreManager } from '../database/data-store-manager';
 import { BrowserSettings, DEFAULT_BROWSER_SETTINGS } from '../../types/settings-types';
-import {
-  COSMETIC_FILTER_CSS,
-  AD_BLOCK_EARLY_SCRIPT,
-  AD_BLOCK_SCRIPT,
-} from '../ad-blocker/ad-block-lists';
+import { COSMETIC_FILTER_CSS } from '../ad-blocker/ad-block-lists';
 import { SSLManager } from './ssl-manager';
 import { buildErrorPageScript, NavigationError } from './error-page/error-page';
 const domainPattern = /^[^\s]+\.[^\s]+$/;
@@ -344,8 +340,6 @@ export class Tab {
         }
         this.handleOriginChange(url);
         this.debouncedHandleNavigationCompletion(url);
-        // Inject early ad-block hooks (IMA mock, play() interception) as soon as navigation commits
-        this.injectAdBlockEarlyScript(url);
       }
     );
     //for soft navigation (debounced)
@@ -358,14 +352,14 @@ export class Tab {
       }
     );
 
-    // Cosmetic ad filtering and DOM cleanup once the DOM is ready
+    // Cosmetic ad filtering once the DOM is ready
     this.webContentsViewInstance.webContents.on(WebContentsEvents.DOM_READY, () => {
       if (this.pendingError) {
         this.injectCustomErrorPage(this.pendingError);
         this.pendingError = null;
         return;
       }
-      this.injectAdBlockDOMScript();
+      this.injectAdBlockCSS();
     });
 
     this.willDownloadHandler = async (
@@ -855,27 +849,16 @@ export class Tab {
   }
 
   /**
-   * Injects early ad-block script right after navigation commits.
-   * Sets up Google IMA SDK mock, HTMLMediaElement.play() hook, and
-   * script/iframe creation interception BEFORE page scripts can load ads.
+   * Applies cosmetic ad filtering once the DOM is ready. A stylesheet is the
+   * only thing the ad blocker puts into a page: no scripts, no patched
+   * built-ins, no globals. Those were what bot-detection services on sites
+   * like Klook and TripAdvisor read as automation. Request blocking and the
+   * IMA SDK redirect live in SettingsEnforcer.
    */
-  private injectAdBlockEarlyScript(url: string): void {
-    if (!this.isAdBlockAllowed(url)) return;
-    if (Tab.isStreamingSite(url)) return;
-    const wc = this.webContentsViewInstance.webContents;
-    wc.executeJavaScript(AD_BLOCK_EARLY_SCRIPT).catch(() => {});
-  }
-
-  /**
-   * Injects cosmetic CSS and DOM-level ad cleanup script once DOM is ready.
-   * Handles hiding ad elements, MutationObserver, video cleanup, and overlays.
-   */
-  private injectAdBlockDOMScript(): void {
+  private injectAdBlockCSS(): void {
     if (!this.isAdBlockAllowed()) return;
     if (Tab.isStreamingSite(this.url)) return;
-    const wc = this.webContentsViewInstance.webContents;
-    wc.insertCSS(COSMETIC_FILTER_CSS).catch(() => {});
-    wc.executeJavaScript(AD_BLOCK_SCRIPT).catch(() => {});
+    this.webContentsViewInstance.webContents.insertCSS(COSMETIC_FILTER_CSS).catch(() => {});
   }
 
   private static isStreamingSite(url: string): boolean {

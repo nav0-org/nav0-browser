@@ -123,3 +123,5 @@ typings/
 
 # Electron-Forge
 out/
+# Compatibility test output
+tests/compatibility/results/
