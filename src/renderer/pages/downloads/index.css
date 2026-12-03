@@ -142,10 +142,12 @@
 }
 
 /* ---- Download rows -------------------------------------- */
-/* time | icon well | name + meta | badge | state; the actions hang outside
-   the row (global.css). The badge and the state (an active or paused
-   download's status, then the size) columns are as wide as their widest
-   entry, so the two sit 12 px apart. */
+/* time | icon well | name + meta | badge | size; the actions hang outside
+   the row (global.css). The badge and size columns are as wide as their
+   widest entry, so the two sit 12 px apart. Both hold only what a file is
+   (its type, its total size): a download's progress, which changes as it
+   runs, stays in the name column (the meta line and the bar under it), so
+   it never moves the columns every row shares. */
 .downloads-list {
   grid-template-columns: 72px 28px minmax(0, 1fr) max-content max-content;
 }
@@ -161,13 +163,6 @@
   grid-column: 1 / -1;
 }
 
-.download-state {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: var(--spacing-sm);
-}
-
 .download-item.selected {
   background: var(--n-hover);
 }
@@ -178,33 +173,12 @@
   font-size: 11.5px;
 }
 
-/* Status — accent while downloading, grey when paused. */
-.download-status {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  font-size: 12px;
-  font-weight: 400;
-  white-space: nowrap;
-  flex-shrink: 0;
+/* A running or paused download's meta line: "45% · 2.6 GB of 5.7 GB ·
+   host" or "Paused · 20.1 MB of 2.8 GB · host". The readout is a step
+   darker than the host after it. */
+.download-readout {
+  color: var(--n-text-2);
   font-variant-numeric: tabular-nums;
-}
-
-.download-status.done {
-  color: var(--n-success);
-}
-
-.download-status.paused {
-  color: var(--n-text-3);
-}
-
-.download-status.in-progress {
-  color: var(--n-accent);
-}
-
-.download-status svg {
-  width: 12px;
-  height: 12px;
 }
 
 .download-size {
@@ -224,12 +198,15 @@
 }
 
 /* ---- Progress bar under an active / paused row ---------- */
-/* A second grid row, from inside the name column to the row's end. */
+/* A second grid row, from the file name's left edge to the row's right
+   edge (where the sizes end). It rises 4 px into the 54 px row, so it sits
+   6 px under the meta line and 10 px above the row's end: the same 10 px
+   the name has above it. */
 .download-progress {
   grid-column: 3 / -1;
   grid-row: 2;
   display: flex;
-  margin: 0 0 10px 34px;
+  margin: -4px 0 10px;
 }
 
 .download-progress-bar {
@@ -257,6 +234,11 @@
 .download-progress.indeterminate .download-progress-fill {
   width: 30%;
   animation: download-progress-slide 1.4s ease-in-out infinite;
+}
+
+/* A paused download of unknown size holds its bar still. */
+.download-item.paused .download-progress.indeterminate .download-progress-fill {
+  animation: none;
 }
 
 @keyframes download-progress-slide {
