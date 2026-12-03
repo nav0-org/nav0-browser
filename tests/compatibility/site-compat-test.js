@@ -22,7 +22,7 @@
  *   --timeout MS      navigation timeout per site (default 30000)
  *   --settle MS       extra wait after load before probing (default 1500)
  *   --sample N        first N sites per category per list
- *   --limit N         stop after N sites in total
+ *   --limit N         run at most N sites this time (with --resume, works through the list in chunks)
  *   --filter TEXT     only origins containing TEXT
  *   --category TEXT   only categories containing TEXT (case-insensitive)
  *   --out DIR         results directory (default tests/compatibility/results/<timestamp>)
@@ -176,7 +176,6 @@ function loadSites(opts) {
   let sites = Array.from(byOrigin.values());
   if (opts.filter) sites = sites.filter((s) => s.origin.includes(opts.filter));
   if (opts.category) sites = sites.filter((s) => s.category.toLowerCase().includes(opts.category));
-  if (opts.limit) sites = sites.slice(0, opts.limit);
   return sites;
 }
 
@@ -704,7 +703,8 @@ async function run(opts) {
       }
     }
   }
-  const queue = sites.filter((s) => !done.has(s.origin));
+  let queue = sites.filter((s) => !done.has(s.origin));
+  if (opts.limit) queue = queue.slice(0, opts.limit);
   log(
     `${sites.length} unique origins from ${opts.lists.length} list(s); ${queue.length} to run; results in ${outDir}`
   );

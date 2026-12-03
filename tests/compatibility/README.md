@@ -45,7 +45,10 @@ a third-party ad script, a fake challenge interstitial, a blank page, a 404) and
 that the harness reaches the expected verdict for each. Run it after changing the ad
 blocker's selectors or network rules.
 
-The full lists are about 1,950 unique origins and take a few hours with two workers.
+The full lists are about 1,950 unique origins and take a few hours with two workers. Every
+site is appended to `results.jsonl` as it finishes, so a run can be stopped and continued
+with `--resume <dir>`, or worked through in chunks with `--resume <dir> --limit 500`. The
+report is regenerated from the whole file at the end of each run.
 
 Read the "blocked" column with the network in mind. From a datacenter IP or through a
 TLS-terminating proxy, bot-protection vendors block any browser, so a run from such a
