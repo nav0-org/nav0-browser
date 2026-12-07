@@ -32,7 +32,8 @@ export abstract class SettingsEnforcer {
     const settings = SettingsEnforcer.getSettings();
     SettingsEnforcer.applyRequestHeaderPolicy(settings);
     SettingsEnforcer.applyResponseHeaderPolicy(settings);
-    SettingsEnforcer.applyProxySettings(settings);
+    // Windows open once init() resolves: by then both sessions use the proxy.
+    await SettingsEnforcer.applyProxySettings(settings);
     SettingsEnforcer.applyUserAgent(settings);
     SettingsEnforcer.applyAdBlocker(settings);
     SettingsEnforcer.startAutoDeleteScheduler(settings);
@@ -65,7 +66,7 @@ export abstract class SettingsEnforcer {
       const settings = SettingsEnforcer.getSettings();
       SettingsEnforcer.applyRequestHeaderPolicy(settings);
       SettingsEnforcer.applyResponseHeaderPolicy(settings);
-      SettingsEnforcer.applyProxySettings(settings);
+      await SettingsEnforcer.applyProxySettings(settings);
       SettingsEnforcer.applyUserAgent(settings);
       SettingsEnforcer.applyAdBlocker(settings);
       SettingsEnforcer.startAutoDeleteScheduler(settings);
@@ -105,8 +106,8 @@ export abstract class SettingsEnforcer {
   // Single onBeforeSendHeaders listener per browsing/private session. Electron
   // only allows one listener per session, so the three concerns below are
   // consolidated:
-  //   1. Cookie stripping when blockAllCookies is on (browsing session only,
-  //      matching pre-existing behavior).
+  //   1. Cookie stripping when blockAllCookies is on (normal and private
+  //      windows alike, like the rest of the cookie policy).
   //   2. SEC-CH-UA Client Hints alignment with the configured User-Agent so
   //      Cloudflare Turnstile (and similar) don't flag the Electron/Chromium
   //      version mismatch. See src/main/browser/ua-switcher.ts.
@@ -115,26 +116,19 @@ export abstract class SettingsEnforcer {
   //      embedded-browser block. Technique borrowed from Min browser:
   //      https://github.com/minbrowser/min/blob/master/main/UASwitcher.js
   private static applyRequestHeaderPolicy(settings: BrowserSettings) {
-    const browsingSes = session.fromPartition(PartitionNames.BROWSING);
-    const privateSes = session.fromPartition(PartitionNames.PRIVATE);
     const stripCookies = settings.blockAllCookies;
     const preset = SettingsEnforcer.resolveUserAgentPreset(settings);
     // Respect an explicit custom UA — don't override it for Google sign-in.
     const hasCustomUserAgent = preset === 'custom' && !!settings.userAgentCustomValue;
 
-    const sessionsWithCookieStripping: Array<[Electron.Session, boolean]> = [
-      [browsingSes, true],
-      [privateSes, false],
-    ];
-
-    for (const [ses, allowCookieStripping] of sessionsWithCookieStripping) {
+    for (const ses of SettingsEnforcer.getBrowsingSessions()) {
       // Clear any previous listener; Electron only allows one per session.
       ses.webRequest.onBeforeSendHeaders(null);
 
       ses.webRequest.onBeforeSendHeaders((details, callback) => {
         const headers = { ...details.requestHeaders };
 
-        if (allowCookieStripping && stripCookies) {
+        if (stripCookies) {
           delete headers['Cookie'];
           delete headers['cookie'];
         }
@@ -306,16 +300,26 @@ export abstract class SettingsEnforcer {
   }
 
   // ---- Proxy Settings ----
-  private static applyProxySettings(settings: BrowserSettings) {
-    const ses = session.fromPartition(PartitionNames.BROWSING);
+  // Normal and private windows both go through the configured proxy. Resolves
+  // once both sessions use it.
+  private static async applyProxySettings(settings: BrowserSettings): Promise<void> {
+    const config = SettingsEnforcer.buildProxyConfig(settings);
+    if (!config) return;
+    await Promise.all(
+      SettingsEnforcer.getBrowsingSessions().map((ses) =>
+        ses.setProxy(config).catch((e) => console.error('Failed to apply proxy settings:', e))
+      )
+    );
+  }
 
+  // The proxy configuration for the settings, or null to keep the current one
+  // (PAC mode with no script URL).
+  private static buildProxyConfig(settings: BrowserSettings): Electron.ProxyConfig | null {
     switch (settings.proxyMode) {
       case 'direct':
-        ses.setProxy({ mode: 'direct' });
-        break;
+        return { mode: 'direct' };
       case 'system':
-        ses.setProxy({ mode: 'system' });
-        break;
+        return { mode: 'system' };
       case 'manual': {
         const proxyRules: string[] = [];
         if (settings.proxyHttpHost && settings.proxyHttpPort) {
@@ -335,17 +339,15 @@ export abstract class SettingsEnforcer {
             `socks=${socksScheme}://${settings.proxySocksHost}:${settings.proxySocksPort}`
           );
         }
-        ses.setProxy({
+        return {
           proxyRules: proxyRules.join(';'),
           proxyBypassRules: settings.proxyBypassList || '',
-        });
-        break;
+        };
       }
       case 'pac':
-        if (settings.proxyPacUrl) {
-          ses.setProxy({ pacScript: settings.proxyPacUrl });
-        }
-        break;
+        return settings.proxyPacUrl ? { pacScript: settings.proxyPacUrl } : null;
+      default:
+        return null;
     }
   }
 
