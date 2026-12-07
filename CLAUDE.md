@@ -75,16 +75,17 @@ Every feature is encapsulated in a manager class:
 | `SSLManager`             | `src/main/browser/`               | Certificate validation + interstitial page        |
 | `FindInPageManager`      | `src/main/browser/`               | In-page text search                               |
 | `TabDragManager`         | `src/main/browser/`               | Tabs dragged out of a strip: preview, drop target |
+| `PopupBlockerManager`    | `src/main/browser/`               | Pop-up site lists + the blocked pop-up record     |
 | `SearchEngine`           | `src/main/web/`                   | Selects the active search engine + suggestions    |
 | `CLIInstaller`           | `src/main/cli/`                   | Installs `nav0` shim into PATH (macOS/Windows)    |
 | UA switcher              | `src/main/browser/ua-switcher.ts` | Strips "Electron/…" from UA + aligns Client Hints |
 
 ### Unified overlay system
 
-All the modal-ish UI (command palette, options menu, SSL info, issue report, alerts, basic auth, URL autocomplete dropdown) lives in a single overlay `WebContentsView` per window instead of one renderer per overlay:
+All the modal-ish UI (command palette, options menu, SSL info, issue report, alerts, basic auth, URL autocomplete dropdown, blocked pop-ups) lives in a single overlay `WebContentsView` per window instead of one renderer per overlay:
 
 - Main process: `src/main/browser/unified-overlay-manager.ts` + handlers in `src/main/browser/overlay-handlers/`
-  - `command-k-handler.ts`, `command-o-handler.ts`, `options-menu-handler.ts`, `issue-report-handler.ts`, `ssl-info-handler.ts`, `alert-handler.ts`, `basic-auth-handler.ts`, `url-autocomplete-handler.ts`
+  - `command-k-handler.ts`, `command-o-handler.ts`, `options-menu-handler.ts`, `issue-report-handler.ts`, `ssl-info-handler.ts`, `alert-handler.ts`, `basic-auth-handler.ts`, `url-autocomplete-handler.ts`, `blocked-popups-handler.ts`
 - Renderer: `src/renderer/overlay/` with one panel per overlay in `src/renderer/overlay/panels/`
 
 When adding a new overlay, add a handler in `overlay-handlers/`, a panel in `renderer/overlay/panels/`, register it in `unified-overlay-manager.ts` and `renderer/overlay/index.ts`, and wire IPC channels in `app-constants.ts`. You do **not** need a new webpack entry point.
@@ -134,7 +135,7 @@ Startup also wipes any leftover `<userData>/Partitions/private/` directory from 
 
 ### Session restore
 
-`SessionManager` (`src/main/browser/session-manager.ts`) snapshots the open windows + tabs to the `session-state` key in `electron-store` every 60s and on quit. The recently-closed list and closed-windows list are also stored there (`closed-windows` key, `ClosedTabRecord` / `ClosedWindowRecord` types in `app-constants.ts`).
+`SessionManager` (`src/main/browser/session-manager.ts`) snapshots the open windows + tabs to the `session-state` key in `electron-store` every 60s, when the last normal window closes, and on quit (a quit with no normal window open keeps the last snapshot). Closing the last tab saves nothing. The recently-closed list and closed-windows list are also stored there (`closed-windows` key, `ClosedTabRecord` / `ClosedWindowRecord` types in `app-constants.ts`).
 
 ### CLI launch flags
 
@@ -172,12 +173,14 @@ src/
 │   │   ├── reader-mode-manager.ts
 │   │   ├── find-in-page-manager.ts
 │   │   ├── tab-drag-manager.ts    # Tab dragged out of its strip: preview window, drop onto another window or a new one
+│   │   ├── popup-blocker-manager.ts # Pop-up site lists + per-tab record of blocked pop-ups (address-field indicator)
+│   │   ├── pdf-disposition.ts     # Keeps PDFs inline; runs inside SettingsEnforcer's onHeadersReceived listener
 │   │   ├── ssl-manager.ts
 │   │   ├── ssl-warning-page.{ts,html}
 │   │   ├── ua-switcher.ts         # Strips "Electron/…" from UA + aligns Client Hints
 │   │   ├── utils.ts
 │   │   ├── error-page/            # Custom error page shown on navigation failure
-│   │   └── overlay-handlers/      # One handler per overlay panel (8 files)
+│   │   └── overlay-handlers/      # One handler per overlay panel (9 files)
 │   ├── cli/                       # CLI flag parsing + PATH installer
 │   │   ├── cli-args.ts
 │   │   └── cli-installer.ts
@@ -204,7 +207,8 @@ src/
 │   │       ├── ssl-info/
 │   │       ├── alert/             #   alert / confirm / prompt
 │   │       ├── basic-auth/
-│   │       └── url-autocomplete/
+│   │       ├── url-autocomplete/
+│   │       └── blocked-popups/
 │   ├── pages/                     # Built-in pages
 │   │   ├── about/
 │   │   ├── bookmarks/
@@ -230,7 +234,7 @@ src/
 │   ├── dialog-types.ts            # alert/confirm/prompt + basic-auth payloads
 │   └── settings-types.ts
 ├── common/                        # Pure code shared by main and renderer
-│   └── address-input.ts           # URL-vs-search rule for address-bar input (Tab.loadURL + suggestion lists)
+│   └── address-input.ts           # URL-vs-search rule + local-host classifier (Tab.loadURL, suggestion lists, CLI)
 └── constants/
     ├── app-constants.ts           # IPC channels, in-app URLs, partition names, data store keys, etc.
     └── data-constants.ts          # Domain → website-category map for bookmarks/history grouping
@@ -379,6 +383,10 @@ When contributing to Nav0, always keep these principles in mind:
 
 - `configureUserAgentFallback()` (`src/main/browser/ua-switcher.ts`) must run **before** any `BrowserWindow` / `WebContentsView` is created — `src/main/index.ts` already does this at the top of the module. Cloudflare Turnstile and similar bot detectors cross-check the UA against the `Sec-CH-UA` headers; this module also rewrites those headers so they line up.
 
+### One webRequest listener per event per session
+
+- Electron keeps a single `webRequest` listener per event per session: registering another replaces the first, silently. `SettingsEnforcer` owns them all: `onBeforeSendHeaders`, `onHeadersReceived` (`applyResponseHeaderPolicy()`, which also runs `pdf-disposition.ts`) and `onBeforeRequest` (ad blocker). Add behaviour inside those listeners; never call `ses.webRequest.on…` anywhere else. Proxy and cookie policy apply to both the normal and the private session.
+
 ### Environment Variables
 
 - `NAV0_ISSUE_API_KEY` — Used in webpack renderer config for the in-app issue reporter
@@ -438,6 +446,7 @@ If a UI change introduces a new token, utility, or component, add it to `global.
 | ---------- | -------------- | --------------------------------- |
 | Search     | Engine         | DuckDuckGo                        |
 | Search     | Suggestions    | Disabled                          |
+| General    | Spell check    | Off on Linux/Windows, on on macOS |
 | Privacy    | Cookie Policy  | Block 3rd-party                   |
 | Privacy    | Clear on close | No                                |
 | Ad Blocker | Enabled        | Yes                               |
