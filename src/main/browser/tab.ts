@@ -1883,26 +1883,17 @@ export class Tab {
     this.getLiveWebContents()?.reload();
   }
 
+  // Hard Reload is a reload that bypasses the HTTP cache, as in Chrome and
+  // Firefox: the page and everything it loads are fetched again. It leaves the
+  // site's cookies and storage alone, so the user stays signed in. Every Hard
+  // Reload (menu, shortcut, toolbar, context menus) comes through here.
   hardReload(): void {
     if (this._destroyed) return;
-    const webContents = this.getLiveWebContents();
-    if (!webContents && !this.isSuspended) return;
-    const webSession = session.fromPartition(this.partitionSetting);
-    // Fire cache clearing without awaiting: the reload bypasses the HTTP cache
-    // itself, and awaiting these can hang and keep it from ever running.
-    try {
-      const origin = new URL(webContents ? webContents.getURL() : this.url).origin;
-      webSession.clearStorageData({ origin }).catch(() => {});
-    } catch (_) {
-      /* origin may not be parseable */
-    }
-    webSession.clearCache().catch(() => {});
-    webSession.clearCodeCaches({}).catch(() => {});
-    if (webContents) {
-      webContents.reloadIgnoringCache();
-    } else {
+    if (this.isSuspended) {
       this.unsuspend();
+      return;
     }
+    this.getLiveWebContents()?.reloadIgnoringCache();
   }
 
   // Back and Forward take Chromium's step, which passes over the entries a
@@ -2339,21 +2330,7 @@ export class Tab {
       },
       {
         label: 'Hard Reload',
-        click: () => {
-          const webContents = this.getLiveWebContents();
-          if (!webContents) return;
-          const webSession = webContents.session;
-          const currentUrl = webContents.getURL();
-          try {
-            const origin = new URL(currentUrl).origin;
-            webSession.clearStorageData({ origin }).catch(() => {});
-          } catch (_) {
-            /* origin may not be parseable */
-          }
-          webSession.clearCache().catch(() => {});
-          webSession.clearCodeCaches({}).catch(() => {});
-          webContents.reloadIgnoringCache();
-        },
+        click: () => this.hardReload(),
       },
       { type: 'separator' },
       {

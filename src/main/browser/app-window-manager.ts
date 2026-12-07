@@ -538,25 +538,7 @@ export abstract class AppWindowManager {
           tab = appWindow.getActiveTab();
         }
 
-        if (tab && tab.getWebContentsViewInstance()) {
-          const webContents = tab.getWebContentsViewInstance().webContents;
-          const session = webContents.session;
-
-          // Fire cache clearing without awaiting — reloadIgnoringCache already
-          // bypasses the HTTP cache at the network level. Awaiting these can hang
-          // and prevent the reload from ever executing.
-          const currentUrl = webContents.getURL();
-          try {
-            const origin = new URL(currentUrl).origin;
-            session.clearStorageData({ origin }).catch(() => {});
-          } catch (_) {
-            /* origin may not be parseable */
-          }
-          session.clearCache().catch(() => {});
-          session.clearCodeCaches({}).catch(() => {});
-
-          return webContents.reloadIgnoringCache();
-        }
+        tab?.hardReload();
       }
     );
 
