@@ -21,6 +21,7 @@ import {
 import { applyClientHints, alignUAWithRealChromeVersion } from '../browser/ua-switcher';
 import { pageFetchingFavicon } from '../browser/favicon-fetch';
 import { FaviconCache } from '../browser/favicon-cache';
+import { keepPdfInline } from '../browser/pdf-disposition';
 
 export abstract class SettingsEnforcer {
   private static autoDeleteInterval: ReturnType<typeof setInterval> | null = null;
@@ -189,91 +190,109 @@ export abstract class SettingsEnforcer {
     return `Mozilla/5.0 (X11; Ubuntu; Linux x86_64; rv:${FX_VERSION}.0) Gecko/20100101 Firefox/${FX_VERSION}.0`;
   }
 
-  // ---- Response Header Policy (Cookie Jar Enforcement) ----
+  // The sessions web pages load in: normal windows' and private windows'.
+  // fromPartition() creates a session on first use and returns that same one
+  // from then on, so both are created here, by init(), before any window opens:
+  // the policies below are in place before either makes a request.
+  private static getBrowsingSessions(): Electron.Session[] {
+    return [
+      session.fromPartition(PartitionNames.BROWSING),
+      session.fromPartition(PartitionNames.PRIVATE),
+    ];
+  }
+
+  // ---- Response Header Policy ----
+  // Electron keeps one webRequest.onHeadersReceived listener per session: each
+  // registration replaces the one before. This is the only place Nav0 registers
+  // one, so it composes every rule that edits response headers:
+  //   1. The cookie policy (cookie jar enforcement): strip Set-Cookie.
+  //   2. keepPdfInline(): PDFs show in their tab rather than downloading.
+  // Registered again on every settings apply, so the cookie rule follows them.
   private static applyResponseHeaderPolicy(settings: BrowserSettings) {
-    const ses = session.fromPartition(PartitionNames.BROWSING);
-    ses.webRequest.onHeadersReceived(null);
-
-    if (settings.blockAllCookies) {
+    for (const ses of SettingsEnforcer.getBrowsingSessions()) {
       ses.webRequest.onHeadersReceived((details, callback) => {
-        const headers = { ...details.responseHeaders };
-        delete headers['set-cookie'];
-        delete headers['Set-Cookie'];
-        callback({ responseHeaders: headers });
-      });
-      return;
-    }
-
-    if (
-      settings.cookiePolicy === 'block-all-third-party' ||
-      settings.cookiePolicy === 'block-with-exceptions'
-    ) {
-      ses.webRequest.onHeadersReceived((details, callback) => {
-        if (!details.responseHeaders) {
+        const original = details.responseHeaders;
+        if (!original) {
           callback({});
           return;
         }
-
-        const setCookieHeaders =
-          details.responseHeaders['set-cookie'] || details.responseHeaders['Set-Cookie'];
-        if (!setCookieHeaders) {
-          callback({ responseHeaders: details.responseHeaders });
-          return;
-        }
-
-        // A top-level navigation is always first-party to itself: the document
-        // being loaded *is* the site, so its own Set-Cookie is never a
-        // third-party cookie — regardless of which site referred us here. This
-        // matters for sign-in redirect chains that hop across origins (e.g. a
-        // Google/SSO step lands back on github.com with an accounts.google.com
-        // referrer). Without this exemption we'd strip the destination's own
-        // session cookie, and the follow-up page (e.g. GitHub's
-        // /sessions/two-factor/app) 404s because the pending session is gone.
-        // Only sub-resources / sub-frames can legitimately be third-party.
-        if (details.resourceType === 'mainFrame') {
-          callback({ responseHeaders: details.responseHeaders });
-          return;
-        }
-
-        // Determine if this is a third-party request
-        const requestUrl = new URL(details.url);
-        const frameUrl = details.frame?.url || details.referrer || '';
-        let isThirdParty = false;
-
-        if (frameUrl) {
-          try {
-            const frameUrlObj = new URL(frameUrl);
-            const requestDomain = SettingsEnforcer.getRegistrableDomain(requestUrl.hostname);
-            const frameDomain = SettingsEnforcer.getRegistrableDomain(frameUrlObj.hostname);
-            isThirdParty = requestDomain !== frameDomain;
-          } catch {
-            // If we can't parse, allow it
-          }
-        }
-
-        if (isThirdParty) {
-          // Check exceptions
-          if (settings.cookiePolicy === 'block-with-exceptions') {
-            const requestDomain = requestUrl.hostname.toLowerCase();
-            const isExempt = settings.cookieExceptions.some((exception) => {
-              const exDomain = exception.toLowerCase().trim();
-              return requestDomain === exDomain || requestDomain.endsWith('.' + exDomain);
-            });
-            if (isExempt) {
-              callback({ responseHeaders: details.responseHeaders });
-              return;
-            }
-          }
-          // Block third-party cookies
-          const headers = { ...details.responseHeaders };
-          delete headers['set-cookie'];
-          delete headers['Set-Cookie'];
-          callback({ responseHeaders: headers });
-        } else {
-          callback({ responseHeaders: details.responseHeaders });
+        try {
+          const headers = keepPdfInline(
+            SettingsEnforcer.applyCookiePolicyToResponse(details, original, settings)
+          );
+          callback(headers === original ? {} : { responseHeaders: headers });
+        } catch (e) {
+          console.error('Response header policy failed:', e);
+          callback({});
         }
       });
     }
+  }
+
+  // The response's headers without the Set-Cookie headers the cookie policy
+  // refuses, or the same object when it keeps them all.
+  private static applyCookiePolicyToResponse(
+    details: Electron.OnHeadersReceivedListenerDetails,
+    headers: Record<string, string[]>,
+    settings: BrowserSettings
+  ): Record<string, string[]> {
+    const setCookieKeys = Object.keys(headers).filter((key) => key.toLowerCase() === 'set-cookie');
+    if (setCookieKeys.length === 0) return headers;
+    const withoutSetCookie = () => {
+      const stripped = { ...headers };
+      for (const key of setCookieKeys) delete stripped[key];
+      return stripped;
+    };
+
+    if (settings.blockAllCookies) return withoutSetCookie();
+
+    if (
+      settings.cookiePolicy !== 'block-all-third-party' &&
+      settings.cookiePolicy !== 'block-with-exceptions'
+    ) {
+      return headers;
+    }
+
+    // A top-level navigation is always first-party to itself: the document
+    // being loaded *is* the site, so its own Set-Cookie is never a
+    // third-party cookie — regardless of which site referred us here. This
+    // matters for sign-in redirect chains that hop across origins (e.g. a
+    // Google/SSO step lands back on github.com with an accounts.google.com
+    // referrer). Without this exemption we'd strip the destination's own
+    // session cookie, and the follow-up page (e.g. GitHub's
+    // /sessions/two-factor/app) 404s because the pending session is gone.
+    // Only sub-resources / sub-frames can legitimately be third-party.
+    if (details.resourceType === 'mainFrame') return headers;
+
+    // Determine if this is a third-party request
+    const frameUrl = details.frame?.url || details.referrer || '';
+    let requestUrl: URL;
+    let isThirdParty = false;
+    try {
+      requestUrl = new URL(details.url);
+      if (frameUrl) {
+        const frameUrlObj = new URL(frameUrl);
+        const requestDomain = SettingsEnforcer.getRegistrableDomain(requestUrl.hostname);
+        const frameDomain = SettingsEnforcer.getRegistrableDomain(frameUrlObj.hostname);
+        isThirdParty = requestDomain !== frameDomain;
+      }
+    } catch {
+      // If we can't parse, allow it
+      return headers;
+    }
+    if (!isThirdParty) return headers;
+
+    // Check exceptions
+    if (settings.cookiePolicy === 'block-with-exceptions') {
+      const requestDomain = requestUrl.hostname.toLowerCase();
+      const isExempt = settings.cookieExceptions.some((exception) => {
+        const exDomain = exception.toLowerCase().trim();
+        return requestDomain === exDomain || requestDomain.endsWith('.' + exDomain);
+      });
+      if (isExempt) return headers;
+    }
+    // Block third-party cookies
+    return withoutSetCookie();
   }
 
   private static getRegistrableDomain(hostname: string): string {

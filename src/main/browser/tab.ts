@@ -172,7 +172,6 @@ export class Tab {
   private readerMode: ReaderModeState = ReaderModeManager.createState();
   private readerModeCheckTimer: ReturnType<typeof setTimeout> | null = null;
   private readerModeToggleLock = false;
-  private static pdfSessionsRegistered = new Set<string>();
   private popupTimestamps: number[] = [];
   private static readonly MAX_POPUPS = 3;
   private static readonly POPUP_WINDOW_MS = 60_000;
@@ -414,81 +413,13 @@ export class Tab {
     );
     // A muted tab stays muted in its new view.
     if (this.isMuted) this.webContentsViewInstance.webContents.setAudioMuted(true);
-    // User agent is set at the session level by SettingsEnforcer.applyUserAgent()
+    // User agent is set at the session level by SettingsEnforcer.applyUserAgent(),
+    // and response headers (cookies, PDFs shown inline) are edited there too, by
+    // SettingsEnforcer.applyResponseHeaderPolicy().
     // this.webContentsViewInstance.webContents.openDevTools({mode : 'detach'});
-    this.registerPdfHandler();
     this.initEventHandlers();
     // The new view's history is empty.
     this.refreshBackForward();
-  }
-
-  /**
-   * Registers a session-level handler that strips non-attachment Content-Disposition
-   * headers from PDF responses so they render inline instead of being saved.
-   * Explicit `attachment` dispositions are preserved — those signal an intentional
-   * download (e.g. Gmail's "Download attachment" link) and force-rendering them
-   * inline can crash the sandboxed PDF-viewer renderer.
-   * Only registers once per session partition.
-   */
-  private registerPdfHandler(): void {
-    if (Tab.pdfSessionsRegistered.has(this.partitionSetting)) return;
-    Tab.pdfSessionsRegistered.add(this.partitionSetting);
-
-    this.webContentsViewInstance.webContents.session.webRequest.onHeadersReceived(
-      (details, callback) => {
-        const headers = details.responseHeaders;
-        if (!headers) {
-          callback({});
-          return;
-        }
-
-        // Find content-type header (case-insensitive)
-        let isPdf = false;
-        for (const key of Object.keys(headers)) {
-          if (key.toLowerCase() === 'content-type') {
-            const value = (headers[key]?.[0] || '').toLowerCase();
-            if (value.includes('application/pdf')) {
-              isPdf = true;
-            }
-            break;
-          }
-        }
-
-        if (!isPdf) {
-          callback({ responseHeaders: headers });
-          return;
-        }
-
-        // Preserve explicit attachment dispositions — server is signaling a
-        // download. Stripping them forces Chromium's PDF viewer to load in a
-        // cross-origin context that crashes the sandboxed renderer.
-        let isAttachment = false;
-        for (const key of Object.keys(headers)) {
-          if (key.toLowerCase() === 'content-disposition') {
-            const value = (headers[key]?.[0] || '').toLowerCase();
-            if (value.trim().startsWith('attachment')) {
-              isAttachment = true;
-            }
-            break;
-          }
-        }
-
-        if (isAttachment) {
-          callback({ responseHeaders: headers });
-          return;
-        }
-
-        // Remove non-attachment Content-Disposition (e.g. `inline`) so PDFs
-        // render in-tab via the built-in viewer.
-        const newHeaders = { ...headers };
-        for (const key of Object.keys(newHeaders)) {
-          if (key.toLowerCase() === 'content-disposition') {
-            delete newHeaders[key];
-          }
-        }
-        callback({ responseHeaders: newHeaders });
-      }
-    );
   }
 
   private initEventHandlers() {
