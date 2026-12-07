@@ -404,7 +404,7 @@ export const DEFAULT_BROWSER_SETTINGS: BrowserSettings = {
   startupPages: [],
 
   // Search - DuckDuckGo as default (privacy-aligned)
-  primarySearchEngine: 'Google',
+  primarySearchEngine: 'DuckDuckGo',
   customSearchEngines: [],
   showSearchSuggestions: false,
 
