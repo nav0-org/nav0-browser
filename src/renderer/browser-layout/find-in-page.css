@@ -105,7 +105,7 @@ body.is-private .find-in-page-bar .find-bar {
   white-space: nowrap;
 }
 
-/* Error / no-matches / invalid-regex state (toggled by find-in-page.ts) */
+/* No-matches state (toggled by find-in-page.ts) */
 .find-in-page-bar .find-input-group:has(.find-input.no-match) {
   box-shadow: var(--n-focus-ring-field-danger);
 }
@@ -146,7 +146,7 @@ body.is-private .find-in-page-bar .find-separator {
   background-color: var(--n-private-line);
 }
 
-/* Toggle buttons (Match Case, Whole Word, Regex) */
+/* Option toggle (Match case) */
 .find-in-page-bar .find-toggle-btn {
   display: inline-flex;
   align-items: center;
@@ -174,16 +174,6 @@ body.is-private .find-in-page-bar .find-separator {
 .find-in-page-bar .find-toggle-btn[aria-pressed='true'] {
   background-color: var(--n-accent-soft);
   color: var(--n-accent);
-}
-
-/* "ab" between two bars, at the button's own 12 px 600; the 11 px line
-   height keeps the bars 11 px tall. */
-.find-in-page-bar .whole-word-icon {
-  display: inline-block;
-  border-left: 1.5px solid currentColor;
-  border-right: 1.5px solid currentColor;
-  padding: 0 2px;
-  line-height: 11px;
 }
 
 /* Navigation + close buttons */

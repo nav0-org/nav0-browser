@@ -1,8 +1,8 @@
 import { createIcons, icons } from 'lucide';
 
+// Electron's findInPage matches literal text only, so case is the one option
+// the bar offers.
 let matchCase = false;
-let wholeWord = false;
-let useRegex = false;
 let debounceTimer: ReturnType<typeof setTimeout> | null = null;
 const DEBOUNCE_MS = 80;
 
@@ -12,33 +12,8 @@ let prevBtn: HTMLButtonElement;
 let nextBtn: HTMLButtonElement;
 let closeBtn: HTMLButtonElement;
 let matchCaseBtn: HTMLButtonElement;
-let wholeWordBtn: HTMLButtonElement;
-let regexBtn: HTMLButtonElement;
 let findBarContainer: HTMLElement;
 let initialized = false;
-
-const buildSearchText = (raw: string): string | null => {
-  if (!raw) return null;
-  if (useRegex) {
-    try {
-      new RegExp(raw);
-    } catch {
-      return null;
-    }
-    return raw;
-  }
-  return raw;
-};
-
-const isRegexValid = (raw: string): boolean => {
-  if (!useRegex) return true;
-  try {
-    new RegExp(raw);
-    return true;
-  } catch {
-    return false;
-  }
-};
 
 const triggerSearch = () => {
   const raw = findInput.value;
@@ -53,20 +28,7 @@ const triggerSearch = () => {
     return;
   }
 
-  if (useRegex && !isRegexValid(raw)) {
-    matchCounter.textContent = 'Invalid regex';
-    matchCounter.classList.add('no-match');
-    findInput.classList.add('no-match');
-    prevBtn.disabled = true;
-    nextBtn.disabled = true;
-    window.BrowserAPI.stopFindInPage(window.BrowserAPI.appWindowId);
-    return;
-  }
-
-  const searchText = buildSearchText(raw);
-  if (!searchText) return;
-
-  window.BrowserAPI.findInPage(window.BrowserAPI.appWindowId, searchText, { matchCase });
+  window.BrowserAPI.findInPage(window.BrowserAPI.appWindowId, raw, { matchCase });
 };
 
 const debouncedSearch = () => {
@@ -82,8 +44,6 @@ function initElements(): void {
   nextBtn = document.getElementById('next-btn') as HTMLButtonElement;
   closeBtn = document.getElementById('close-btn') as HTMLButtonElement;
   matchCaseBtn = document.getElementById('match-case-btn') as HTMLButtonElement;
-  wholeWordBtn = document.getElementById('whole-word-btn') as HTMLButtonElement;
-  regexBtn = document.getElementById('regex-btn') as HTMLButtonElement;
 }
 
 function bindEvents(): void {
@@ -96,7 +56,6 @@ function bindEvents(): void {
       e.preventDefault();
       const text = findInput.value;
       if (!text) return;
-      if (useRegex && !isRegexValid(text)) return;
       if (e.shiftKey) {
         window.BrowserAPI.findInPagePrevious(window.BrowserAPI.appWindowId, text, { matchCase });
       } else {
@@ -112,12 +71,6 @@ function bindEvents(): void {
     if (e.altKey && e.key === 'c') {
       e.preventDefault();
       matchCaseBtn.click();
-    } else if (e.altKey && e.key === 'w') {
-      e.preventDefault();
-      wholeWordBtn.click();
-    } else if (e.altKey && e.key === 'r') {
-      e.preventDefault();
-      regexBtn.click();
     } else if (e.key === 'Escape') {
       e.preventDefault();
       window.BrowserAPI.hideFindInPage(window.BrowserAPI.appWindowId);
@@ -144,30 +97,6 @@ function bindEvents(): void {
     matchCase = !matchCase;
     matchCaseBtn.classList.toggle('active', matchCase);
     matchCaseBtn.setAttribute('aria-pressed', String(matchCase));
-    triggerSearch();
-  });
-
-  wholeWordBtn.addEventListener('click', () => {
-    wholeWord = !wholeWord;
-    wholeWordBtn.classList.toggle('active', wholeWord);
-    wholeWordBtn.setAttribute('aria-pressed', String(wholeWord));
-    if (wholeWord && useRegex) {
-      useRegex = false;
-      regexBtn.classList.remove('active');
-      regexBtn.setAttribute('aria-pressed', 'false');
-    }
-    triggerSearch();
-  });
-
-  regexBtn.addEventListener('click', () => {
-    useRegex = !useRegex;
-    regexBtn.classList.toggle('active', useRegex);
-    regexBtn.setAttribute('aria-pressed', String(useRegex));
-    if (useRegex && wholeWord) {
-      wholeWord = false;
-      wholeWordBtn.classList.remove('active');
-      wholeWordBtn.setAttribute('aria-pressed', 'false');
-    }
     triggerSearch();
   });
 
@@ -205,14 +134,8 @@ function bindEvents(): void {
 function resetFindBar(): void {
   findInput.value = '';
   matchCase = false;
-  wholeWord = false;
-  useRegex = false;
   matchCaseBtn.classList.remove('active');
-  wholeWordBtn.classList.remove('active');
-  regexBtn.classList.remove('active');
   matchCaseBtn.setAttribute('aria-pressed', 'false');
-  wholeWordBtn.setAttribute('aria-pressed', 'false');
-  regexBtn.setAttribute('aria-pressed', 'false');
   matchCounter.textContent = '';
   matchCounter.classList.remove('no-match');
   findInput.classList.remove('no-match');
