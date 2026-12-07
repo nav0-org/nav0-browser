@@ -33,6 +33,11 @@ export interface BrowserSettings {
 
   // General
   downloadPath: string;
+  // Spell check in text fields. On Linux and Windows Chromium downloads a
+  // dictionary from Google's servers to do it, so it's off there until the
+  // user turns it on; macOS uses the system's spell checker (nothing to
+  // download), so it's on there. See defaultSpellCheckEnabled().
+  spellCheckEnabled: boolean;
 
   // Startup
   startupMode: 'new-tab' | 'continue' | 'specific-pages';
@@ -100,6 +105,14 @@ export interface BrowserSettings {
 
   // Developer Tools
   devToolsEnabled: boolean;
+}
+
+/**
+ * Whether spell check starts on for a platform (`process.platform`, or the
+ * `platform` the preload exposes to built-in pages, which have no `process`).
+ */
+export function defaultSpellCheckEnabled(platform: string | undefined): boolean {
+  return platform === 'darwin';
 }
 
 export const DEFAULT_SEARCH_ENGINES: SearchEngineConfig[] = [
@@ -381,6 +394,10 @@ export const DEFAULT_BROWSER_SETTINGS: BrowserSettings = {
 
   // General - Downloads (empty string = OS default)
   downloadPath: '',
+  // General - Spell check (on only where nothing has to be downloaded for it)
+  spellCheckEnabled: defaultSpellCheckEnabled(
+    typeof process !== 'undefined' ? process.platform : undefined
+  ),
 
   // Startup
   startupMode: 'continue',

@@ -1,6 +1,7 @@
 import { session, ipcMain, app, webContents } from 'electron';
 import {
   DataStoreConstants,
+  ElectronAppEvents,
   PartitionNames,
   RendererToMainEventsForBrowserIPC,
   MULTI_PART_TLDS,
@@ -34,11 +35,61 @@ export abstract class SettingsEnforcer {
     SettingsEnforcer.applyResponseHeaderPolicy(settings);
     // Windows open once init() resolves: by then both sessions use the proxy.
     await SettingsEnforcer.applyProxySettings(settings);
+    // After the proxy, so a dictionary download goes through it.
+    SettingsEnforcer.applySpellCheck(settings);
     SettingsEnforcer.applyUserAgent(settings);
     SettingsEnforcer.applyAdBlocker(settings);
     SettingsEnforcer.startAutoDeleteScheduler(settings);
     SettingsEnforcer.applyDevToolsPolicy(settings);
     SettingsEnforcer.runStartupCleanup(settings);
+  }
+
+  // Called from index.ts as it loads, before any session exists. Off macOS,
+  // Chromium starts downloading a spell-check dictionary from Google's servers
+  // (redirector.gvt1.com) for every session as soon as it's created, whatever
+  // setSpellCheckerEnabled() or webPreferences.spellcheck say; only an empty
+  // language list stops it. So every session starts with none, and
+  // applySpellCheck() gives the browsing sessions theirs once the settings
+  // are read and the proxy is in place. macOS uses the system's spell checker
+  // and downloads nothing (Electron ignores the language list there).
+  public static registerSessionHooks(): void {
+    if (process.platform === 'darwin') return;
+    app.on(ElectronAppEvents.SESSION_CREATED, (ses) => {
+      try {
+        ses.setSpellCheckerLanguages([]);
+      } catch (e) {
+        console.error('Failed to clear spell-check languages:', e);
+      }
+    });
+  }
+
+  // ---- Spell Check ----
+  // Off: no checking and, off macOS, no dictionary (so nothing to download).
+  // On: off macOS, the dictionary for the app's language, which Chromium
+  // downloads once if it doesn't have it. Applies without a restart.
+  private static applySpellCheck(settings: BrowserSettings) {
+    const enabled = settings.spellCheckEnabled;
+    for (const ses of SettingsEnforcer.getBrowsingSessions()) {
+      try {
+        ses.setSpellCheckerEnabled(enabled);
+        if (process.platform !== 'darwin') {
+          ses.setSpellCheckerLanguages(enabled ? SettingsEnforcer.spellCheckLanguages(ses) : []);
+        }
+      } catch (e) {
+        console.error('Failed to apply the spell-check setting:', e);
+      }
+    }
+  }
+
+  // The dictionary Chromium would pick by default: the app's language (e.g.
+  // en-US), else its base language (fr for fr-CA), else US English.
+  private static spellCheckLanguages(ses: Electron.Session): string[] {
+    const available = ses.availableSpellCheckerLanguages;
+    const find = (code: string) =>
+      available.find((language) => language.toLowerCase() === code.toLowerCase());
+    const locale = app.getLocale();
+    const language = find(locale) || find(locale.split('-')[0]) || find('en-US');
+    return language ? [language] : [];
   }
 
   // ---- DevTools Policy ----
@@ -67,6 +118,7 @@ export abstract class SettingsEnforcer {
       SettingsEnforcer.applyRequestHeaderPolicy(settings);
       SettingsEnforcer.applyResponseHeaderPolicy(settings);
       await SettingsEnforcer.applyProxySettings(settings);
+      SettingsEnforcer.applySpellCheck(settings);
       SettingsEnforcer.applyUserAgent(settings);
       SettingsEnforcer.applyAdBlocker(settings);
       SettingsEnforcer.startAutoDeleteScheduler(settings);

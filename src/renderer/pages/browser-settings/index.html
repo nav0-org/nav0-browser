@@ -73,7 +73,7 @@
           <section
             id="section-general"
             class="settings-section active"
-            data-keywords="general downloads download location folder path save directory"
+            data-keywords="general downloads download location folder path save directory spell check spelling spellcheck dictionary typing"
           >
             <header class="page-header">
               <h1 class="page-title">General</h1>
@@ -100,6 +100,35 @@
                       <i data-lucide="rotate-ccw" width="14" height="14"></i> Reset
                     </button>
                   </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Spell Check -->
+            <div class="setting-group">
+              <div class="setting-group-header">
+                <div>
+                  <h3 class="setting-group-title">Spell Check</h3>
+                </div>
+              </div>
+              <div class="setting-group-body">
+                <div class="setting-toggle-row">
+                  <div>
+                    <label class="setting-label">Check spelling as you type</label>
+                    <!-- One of these two shows (initSpellCheckSettings): only macOS
+                         checks spelling without downloading a dictionary. -->
+                    <p class="setting-description" id="spellcheck-description">
+                      Underlines misspelled words. Turning this on downloads a dictionary from
+                      Google's servers once.
+                    </p>
+                    <p class="setting-description" id="spellcheck-description-mac" hidden>
+                      Underlines misspelled words, using the macOS spell checker.
+                    </p>
+                  </div>
+                  <label class="toggle">
+                    <input type="checkbox" id="spellcheck-toggle" />
+                    <span class="toggle-slider"></span>
+                  </label>
                 </div>
               </div>
             </div>

@@ -42,6 +42,10 @@ process.on('unhandledRejection', (reason: unknown) => {
 // Must run before any BrowserWindow / WebContentsView is created.
 configureUserAgentFallback();
 
+// Before any session exists: sessions start with spell check unable to
+// download a dictionary until the user's setting says otherwise.
+SettingsEnforcer.registerSessionHooks();
+
 // Isolate dev from the installed Nav0 so the two don't share the same userData
 // directory (cookie store, history DB, settings). Lets you run both side-by-side
 // and keeps experimental dev runs from clobbering the installed app's state.

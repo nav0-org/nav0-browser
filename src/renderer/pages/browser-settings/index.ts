@@ -4,6 +4,7 @@ import {
   BrowserSettings,
   DEFAULT_BROWSER_SETTINGS,
   DEFAULT_SEARCH_ENGINES,
+  defaultSpellCheckEnabled,
   DEFAULT_FILTER_LISTS,
   DEFAULT_KEYBOARD_SHORTCUTS,
   USER_AGENT_PRESETS,
@@ -15,7 +16,7 @@ import { FaviconTile } from '../../common/favicon-tile';
 import { ChipRow } from '../../common/chip-row';
 
 // ---- Globals ----
-let settings: BrowserSettings = { ...DEFAULT_BROWSER_SETTINGS };
+let settings: BrowserSettings = pageDefaults();
 let shortcuts: KeyboardShortcutAction[] = [...DEFAULT_KEYBOARD_SHORTCUTS];
 let activeFilter = 'all';
 
@@ -44,6 +45,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   };
   safeInit(initSidebarNavigation, 'sidebar');
   safeInit(initGeneralSettings, 'general');
+  safeInit(initSpellCheckSettings, 'spell-check');
   safeInit(initStartupSettings, 'startup');
   safeInit(initSearchSettings, 'search');
   safeInit(initCookieSettings, 'cookies');
@@ -60,10 +62,17 @@ document.addEventListener('DOMContentLoaded', async () => {
 });
 
 // ---- Settings Load/Save ----
+// The defaults, with the ones that depend on the platform worked out for this
+// one: this page has no `process`, so DEFAULT_BROWSER_SETTINGS can't.
+function pageDefaults(): BrowserSettings {
+  const platform = window.BrowserAPI?.platform;
+  return { ...DEFAULT_BROWSER_SETTINGS, spellCheckEnabled: defaultSpellCheckEnabled(platform) };
+}
+
 async function loadSettings() {
   const stored = await (window as any).DataStoreAPI.get('browser-settings');
   if (stored && typeof stored === 'object') {
-    settings = { ...DEFAULT_BROWSER_SETTINGS, ...stored };
+    settings = { ...pageDefaults(), ...stored };
   }
 }
 
@@ -277,6 +286,24 @@ function initGeneralSettings() {
     saveSettings();
     updatePathDisplay();
     showToast('Downloads location reset to default');
+  });
+}
+
+// ---- Spell Check Settings ----
+function initSpellCheckSettings() {
+  const toggle = document.getElementById('spellcheck-toggle') as HTMLInputElement;
+  if (!toggle) return;
+  // Only macOS checks spelling without downloading a dictionary.
+  const description = document.getElementById('spellcheck-description');
+  const macDescription = document.getElementById('spellcheck-description-mac');
+  if (description) description.hidden = isMac;
+  if (macDescription) macDescription.hidden = !isMac;
+
+  toggle.checked = settings.spellCheckEnabled;
+  toggle.addEventListener('change', () => {
+    settings.spellCheckEnabled = toggle.checked;
+    saveSettings();
+    showToast(toggle.checked ? 'Spell check turned on' : 'Spell check turned off');
   });
 }
 
