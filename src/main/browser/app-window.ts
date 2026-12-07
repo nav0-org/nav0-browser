@@ -18,6 +18,8 @@ import { UnifiedOverlayManager, OverlayType } from './unified-overlay-manager';
 import { UrlAutocompleteHandler } from './overlay-handlers/url-autocomplete-handler';
 import { SSLManager } from './ssl-manager';
 import { ZoomManager } from './zoom-manager';
+import { PopupBlockerManager } from './popup-blocker-manager';
+import type { BlockedPopupsPanelData } from '../../types/blocked-popup-types';
 import { TabSwitchManager } from './tab-switch-manager';
 import type { Database as DB } from 'better-sqlite3';
 import type {
@@ -428,6 +430,7 @@ export class AppWindow {
           'ssl-info',
           'alert',
           'basic-auth',
+          'blocked-popups',
         ] as const
       ).some((t) => this.unifiedOverlayManager!.isVisible(t));
       if (!otherVisible) {
@@ -588,6 +591,7 @@ export class AppWindow {
       this.findInPageState.delete(id);
       if (id === this.activeTabId && this.isFindInPageVisible()) this.findInPageManager.hide();
       this.permissionPrompts.delete(id);
+      if (id === this.blockedPopupsTabId) this.hideBlockedPopupsOverlay();
       const view = tab.getWebContentsViewInstance();
       if (view) {
         view.webContents?.removeAllListeners();
@@ -617,6 +621,9 @@ export class AppWindow {
     // eating the next click, and ⋮ staying pressed). Covers menu items that
     // open a tab and keyboard switches alike.
     this.hideOptionsMenuOverlay();
+    // The blocked pop-ups panel belongs to the tab it was opened for, and the
+    // new tab's view would stack over it too.
+    this.hideBlockedPopupsOverlay();
     // Save current find-in-page state before switching
     if (this.isFindInPageVisible() && this.activeTabId) {
       this.findInPageState.set(this.activeTabId, {
@@ -933,6 +940,7 @@ export class AppWindow {
   // --- Overlay methods (delegate to UnifiedOverlayManager) ---
 
   async showOptionsMenuOverlay(): Promise<void> {
+    this.hideBlockedPopupsOverlay();
     this.hideCommandKOverlay();
     this.hideUrlAutocompleteOverlay();
     await this.overlayInitPromise;
@@ -959,6 +967,7 @@ export class AppWindow {
   }
 
   async showCommandKOverlay(): Promise<void> {
+    this.hideBlockedPopupsOverlay();
     this.hideOptionsMenuOverlay();
     this.hideCommandOOverlay();
     this.hideUrlAutocompleteOverlay();
@@ -980,6 +989,7 @@ export class AppWindow {
   }
 
   async showCommandOOverlay(): Promise<void> {
+    this.hideBlockedPopupsOverlay();
     this.hideOptionsMenuOverlay();
     this.hideCommandKOverlay();
     this.hideUrlAutocompleteOverlay();
@@ -1147,6 +1157,16 @@ export class AppWindow {
     }
   }
 
+  sendToBuiltInPages(channel: string, data: unknown): void {
+    this.tabs.forEach((tab) => {
+      try {
+        tab.sendToBuiltInPage(channel, data);
+      } catch (_) {
+        /* tab may be closing */
+      }
+    });
+  }
+
   broadcastToTabs(channel: string, data: any): void {
     this.tabs.forEach((tab) => {
       try {
@@ -1191,6 +1211,7 @@ export class AppWindow {
 
   async showIssueReportOverlay(): Promise<void> {
     if (!this.browserWindowInstance) return;
+    this.hideBlockedPopupsOverlay();
     this.hideOptionsMenuOverlay();
     this.hideCommandKOverlay();
     this.hideUrlAutocompleteOverlay();
@@ -1222,6 +1243,7 @@ export class AppWindow {
     });
 
     this.hideUrlAutocompleteOverlay();
+    this.hideBlockedPopupsOverlay();
     await this.overlayInitPromise;
     if (!this.unifiedOverlayManager) {
       this.pendingDialogs.delete(requestId);
@@ -1264,6 +1286,7 @@ export class AppWindow {
     this.pendingBasicAuth.set(requestId, callback);
 
     this.hideUrlAutocompleteOverlay();
+    this.hideBlockedPopupsOverlay();
     await this.overlayInitPromise;
     if (!this.unifiedOverlayManager) {
       this.pendingBasicAuth.delete(requestId);
@@ -1372,6 +1395,7 @@ export class AppWindow {
     url: string;
   }): Promise<void> {
     if (!this.browserWindowInstance) return;
+    this.hideBlockedPopupsOverlay();
     this.hideOptionsMenuOverlay();
     this.hideCommandKOverlay();
     this.hideCommandOOverlay();
@@ -1412,6 +1436,116 @@ export class AppWindow {
       this.unifiedOverlayManager.hideOverlay('ssl-info');
       this.removeOverlayViewIfEmpty();
     }
+  }
+
+  // --- Blocked pop-ups ---
+
+  private blockedPopupsDismissedAt = 0;
+  // The tab the open panel lists the pop-ups of.
+  private blockedPopupsTabId: string | null = null;
+
+  private blockedPopupsPanelData(tab: Tab): BlockedPopupsPanelData {
+    const popups = tab.getBlockedPopups();
+    return {
+      tabId: tab.getId(),
+      popups: PopupBlockerManager.toRows(popups),
+      // A private window never offers "Always allow": the allowed list is
+      // saved to disk.
+      sites: PopupBlockerManager.toSites(popups, !this.isPrivate),
+    };
+  }
+
+  isOverlayWebContents(webContents: WebContents): boolean {
+    const overlay = this.unifiedOverlayManager?.getWebContentsViewInstance().webContents;
+    return !!overlay && overlay === webContents;
+  }
+
+  async showBlockedPopupsOverlay(): Promise<void> {
+    if (!this.browserWindowInstance) return;
+    this.hideOptionsMenuOverlay();
+    this.hideCommandKOverlay();
+    this.hideCommandOOverlay();
+    this.hideSSLInfoOverlay();
+    // URL autocomplete would clip the overlay view to the address field.
+    this.hideUrlAutocompleteOverlay();
+
+    await this.overlayInitPromise;
+    if (!this.unifiedOverlayManager) return;
+
+    if (this.unifiedOverlayManager.isVisible('blocked-popups')) {
+      this.hideBlockedPopupsOverlay();
+      return;
+    }
+    // The press on the indicator that closed it (by taking focus) isn't
+    // also a press that opens it again.
+    if (Date.now() - this.blockedPopupsDismissedAt < 300) return;
+
+    const tab = this.getActiveTab();
+    if (!tab || tab.getBlockedPopups().length === 0) return;
+
+    this.unifiedOverlayManager.setBlockedPopupsOnDismiss((returnFocus) =>
+      this.hideBlockedPopupsOverlay(returnFocus)
+    );
+    await this.unifiedOverlayManager.whenReady();
+    // Another tab may have come forward meanwhile.
+    if (this.getActiveTab() !== tab || tab.getBlockedPopups().length === 0) return;
+    this.blockedPopupsTabId = tab.getId();
+    this.ensureOverlayViewAdded();
+    this.unifiedOverlayManager.showOverlay('blocked-popups', this.blockedPopupsPanelData(tab));
+  }
+
+  // Closing with Esc (returnFocusToButton) hands focus back to the indicator.
+  hideBlockedPopupsOverlay(returnFocusToButton = false): void {
+    if (!this.unifiedOverlayManager?.isVisible('blocked-popups')) return;
+    this.blockedPopupsDismissedAt = Date.now();
+    this.blockedPopupsTabId = null;
+    this.unifiedOverlayManager.hideOverlay('blocked-popups');
+    this.removeOverlayViewIfEmpty();
+    if (returnFocusToButton && this.browserWindowInstance) {
+      this.browserWindowInstance.webContents.focus();
+      this.browserWindowInstance.webContents.send(
+        MainToRendererEventsForBrowserIPC.OVERLAY_VISIBILITY_CHANGED,
+        { type: 'blocked-popups', visible: false, returnFocus: true }
+      );
+    }
+  }
+
+  // A tab's list changed (Tab.sendBlockedPopups()): an open panel for it
+  // follows, and closes once there's nothing left to list.
+  blockedPopupsChanged(tabId: string): void {
+    if (tabId !== this.blockedPopupsTabId) return;
+    if (!this.unifiedOverlayManager?.isVisible('blocked-popups')) return;
+    const tab = this.tabs.get(tabId);
+    if (!tab || tab.getBlockedPopups().length === 0) {
+      this.hideBlockedPopupsOverlay();
+      return;
+    }
+    this.unifiedOverlayManager.updateBlockedPopups(this.blockedPopupsPanelData(tab));
+  }
+
+  // Opens a refused pop-up in a new tab next to its page, in front, as a
+  // link the user followed (no opener). It leaves the list.
+  async openBlockedPopup(tabId: string, popupId: string): Promise<void> {
+    const tab = this.tabs.get(tabId);
+    const url = tab?.getBlockedPopups().find((p) => p.id === popupId)?.url;
+    if (!tab || !url || !PopupBlockerManager.canOpen(url)) return;
+    tab.takeBlockedPopup(popupId);
+    // The new tab's view would stack over the panel.
+    this.hideBlockedPopupsOverlay();
+    await this.createTab(url, true, tabId);
+  }
+
+  // Adds a site to the pop-up rules' allowed list: the one the panel showed,
+  // and only while the tab still lists a pop-up its page tried to open (a
+  // navigation clears the list). Never from a private window, whose sites
+  // must not reach the settings on disk. Whether the list changed.
+  alwaysAllowPopups(tabId: string, site: string): boolean {
+    if (this.isPrivate) return false;
+    const tab = this.tabs.get(tabId);
+    if (!tab || !site || !tab.getBlockedPopups().some((p) => p.site === site)) return false;
+    const added = PopupBlockerManager.allowSite(site);
+    this.blockedPopupsChanged(tabId);
+    return added;
   }
 
   // --- Misc ---

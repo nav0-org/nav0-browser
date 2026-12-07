@@ -127,6 +127,19 @@
           <!-- Display-only copy of the URL, drawn over the input while it
                isn't focused (domain emphasis). Filled by browser-manager.ts. -->
           <div class="url-display" id="url-display" aria-hidden="true"></div>
+          <!-- Shown while the page has had pop-ups blocked; opens the panel
+               that lists them. browser-manager.ts sets its label. -->
+          <button
+            id="popup-blocked-button"
+            title="Pop-up blocked"
+            aria-label="Pop-up blocked"
+            aria-haspopup="dialog"
+            aria-expanded="false"
+            class="btn-icon btn-ghost rounded-circle p-0 popup-blocked-btn"
+            hidden
+          >
+            <i data-lucide="ban" width="16" height="16"></i>
+          </button>
           <button
             id="reader-mode-button"
             title="Reader mode"

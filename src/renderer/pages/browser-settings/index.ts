@@ -35,6 +35,8 @@ const isMac = (window as any).DataStoreAPI?.platform === 'darwin';
 
 // ---- Init ----
 document.addEventListener('DOMContentLoaded', async () => {
+  // Before loading, so a change main makes meanwhile isn't missed.
+  window.BrowserAPI.onBrowserSettingsChanged?.(reloadChangedSettings);
   await loadSettings();
   const safeInit = (fn: () => void, name: string) => {
     try {
@@ -74,6 +76,20 @@ async function loadSettings() {
   if (stored && typeof stored === 'object') {
     settings = { ...pageDefaults(), ...stored };
   }
+}
+
+// Main changed some settings itself ("Always Allow" on the blocked pop-up
+// indicator). saveSettings() writes this page's whole copy, so take those
+// keys from the store now, or the next change made here would put the old
+// values back; then show them.
+async function reloadChangedSettings({ keys }: { keys: string[] }) {
+  const stored = await window.DataStoreAPI.get('browser-settings');
+  if (!stored || typeof stored !== 'object') return;
+  const fresh: BrowserSettings = { ...DEFAULT_BROWSER_SETTINGS, ...stored };
+  const changed = keys.filter((key): key is keyof BrowserSettings => key in fresh);
+  for (const key of changed) Object.assign(settings, { [key]: fresh[key] });
+  if (changed.includes('popupAllowedSites')) renderPopupAllowedSites();
+  if (changed.includes('popupBlockedSites')) renderPopupBlockedSites();
 }
 
 async function saveSettings() {

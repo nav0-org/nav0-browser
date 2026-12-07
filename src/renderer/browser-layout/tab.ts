@@ -26,6 +26,9 @@ export class Tab {
   public isReaderModeActive = false;
   public isPinned = false;
   public isMuted = false;
+  // Pop-ups the page has had blocked since it loaded (the address field's
+  // indicator shows while it's above zero).
+  public blockedPopupCount = 0;
   // The last load failed (the error page is showing). Set after the failure's
   // own handleUrlChange(); cleared by the next one.
   public loadFailed = false;

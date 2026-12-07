@@ -209,6 +209,11 @@ export abstract class RendererToMainEventsForBrowserIPC {
   // SSL info overlay
   public static readonly SHOW_SSL_INFO = 'browser:show-ssl-info';
   public static readonly HIDE_SSL_INFO = 'browser:hide-ssl-info';
+  // Blocked pop-ups: the address-field indicator's panel and its actions
+  public static readonly SHOW_BLOCKED_POPUPS = 'browser:show-blocked-popups';
+  public static readonly HIDE_BLOCKED_POPUPS = 'browser:hide-blocked-popups';
+  public static readonly OPEN_BLOCKED_POPUP = 'browser:open-blocked-popup';
+  public static readonly ALWAYS_ALLOW_POPUPS = 'browser:always-allow-popups';
 
   // Developer Tools
   public static readonly TOGGLE_DEV_TOOLS = 'browser:toggle-dev-tools';
@@ -273,6 +278,11 @@ export abstract class MainToRendererEventsForBrowserIPC {
     'browser:url-autocomplete-result-forwarded';
   public static readonly TAB_LOADING_CHANGED = 'browser:tab-loading-changed';
   public static readonly TAB_MUTED_CHANGED = 'browser:tab-muted-changed';
+  // How many pop-ups the tab's page has had blocked since it loaded
+  public static readonly TAB_BLOCKED_POPUPS_CHANGED = 'browser:tab-blocked-popups-changed';
+  // Main changed browser-settings itself ("Always Allow" on the blocked pop-up
+  // indicator); built-in pages only, with the keys that changed
+  public static readonly BROWSER_SETTINGS_CHANGED = 'browser:browser-settings-changed';
   public static readonly TAB_PINNED = 'browser:tab-pinned';
   public static readonly TAB_UNPINNED = 'browser:tab-unpinned';
   public static readonly TABS_REORDERED = 'browser:tabs-reordered';

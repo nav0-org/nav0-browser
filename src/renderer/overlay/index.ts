@@ -10,6 +10,7 @@ import * as sslInfoPanel from './panels/ssl-info/ssl-info';
 import * as alertPanel from './panels/alert/alert';
 import * as basicAuthPanel from './panels/basic-auth/basic-auth';
 import * as urlAutocompletePanel from './panels/url-autocomplete/url-autocomplete';
+import * as blockedPopupsPanel from './panels/blocked-popups/blocked-popups';
 
 type PanelName =
   | 'command-k'
@@ -19,7 +20,8 @@ type PanelName =
   | 'ssl-info'
   | 'alert'
   | 'basic-auth'
-  | 'url-autocomplete';
+  | 'url-autocomplete'
+  | 'blocked-popups';
 
 const panels: Record<
   PanelName,
@@ -33,6 +35,7 @@ const panels: Record<
   alert: alertPanel,
   'basic-auth': basicAuthPanel,
   'url-autocomplete': urlAutocompletePanel,
+  'blocked-popups': blockedPopupsPanel,
 };
 
 document.addEventListener('DOMContentLoaded', () => {

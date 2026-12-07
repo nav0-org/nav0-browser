@@ -1,6 +1,7 @@
 import {
   ClosedTabRecord,
   ClosedWindowRecord,
+  MainToRendererEventsForBrowserIPC,
   RendererToMainEventsForBrowserIPC,
   DataStoreConstants,
   PartitionNames,
@@ -373,6 +374,18 @@ export abstract class AppWindowManager {
   }
   static getWindows(): AppWindow[] {
     return Array.from(AppWindowManager.windows.values());
+  }
+
+  // Main wrote browser-settings itself. An open Settings page holds its own
+  // copy of them and saves the whole copy on its next change, so it takes
+  // these keys again first (and shows them). Every window: a Settings page
+  // in a private window saves the same settings.
+  static notifyBrowserSettingsChanged(keys: (keyof BrowserSettings)[]): void {
+    for (const window of AppWindowManager.getWindows()) {
+      window.sendToBuiltInPages(MainToRendererEventsForBrowserIPC.BROWSER_SETTINGS_CHANGED, {
+        keys,
+      });
+    }
   }
   static getActiveWindowId(): string | null {
     return AppWindowManager.activeWindowId;
@@ -1058,6 +1071,44 @@ export abstract class AppWindowManager {
           : AppWindowManager.getActiveWindow();
         if (window) {
           return window.hideSSLInfoOverlay();
+        }
+      }
+    );
+
+    // Blocked pop-ups: the address field's indicator opens the panel, whose
+    // actions name the tab and the pop-up by id (main looks up the URL) or the
+    // site, which main checks against the tab's list.
+    ipcMain.on(
+      RendererToMainEventsForBrowserIPC.SHOW_BLOCKED_POPUPS,
+      async (event, appWindowId: string) => {
+        await AppWindowManager.getWindowById(appWindowId)?.showBlockedPopupsOverlay();
+      }
+    );
+
+    ipcMain.on(
+      RendererToMainEventsForBrowserIPC.HIDE_BLOCKED_POPUPS,
+      (event, appWindowId: string) => {
+        AppWindowManager.getWindowById(appWindowId)?.hideBlockedPopupsOverlay();
+      }
+    );
+
+    ipcMain.on(
+      RendererToMainEventsForBrowserIPC.OPEN_BLOCKED_POPUP,
+      async (event, appWindowId: string, tabId: string, popupId: string) => {
+        const window = AppWindowManager.getWindowById(appWindowId);
+        if (!window?.isOverlayWebContents(event.sender)) return;
+        await window.openBlockedPopup(tabId, popupId);
+      }
+    );
+
+    ipcMain.on(
+      RendererToMainEventsForBrowserIPC.ALWAYS_ALLOW_POPUPS,
+      (event, appWindowId: string, tabId: string, site: string) => {
+        const window = AppWindowManager.getWindowById(appWindowId);
+        if (!window?.isOverlayWebContents(event.sender)) return;
+        if (typeof tabId !== 'string' || typeof site !== 'string') return;
+        if (window.alwaysAllowPopups(tabId, site)) {
+          AppWindowManager.notifyBrowserSettingsChanged(['popupAllowedSites']);
         }
       }
     );

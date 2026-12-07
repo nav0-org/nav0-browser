@@ -7,6 +7,8 @@ import { IssueReportHandler } from './overlay-handlers/issue-report-handler';
 import { SSLInfoHandler } from './overlay-handlers/ssl-info-handler';
 import { AlertHandler } from './overlay-handlers/alert-handler';
 import { BasicAuthHandler } from './overlay-handlers/basic-auth-handler';
+import { BlockedPopupsHandler } from './overlay-handlers/blocked-popups-handler';
+import { BlockedPopupsPanelData } from '../../types/blocked-popup-types';
 import {
   UrlAutocompleteHandler,
   UrlAutocompleteSuggestion,
@@ -20,7 +22,8 @@ export type OverlayType =
   | 'ssl-info'
   | 'alert'
   | 'basic-auth'
-  | 'url-autocomplete';
+  | 'url-autocomplete'
+  | 'blocked-popups';
 
 export class UnifiedOverlayManager {
   private webContentsViewInstance: WebContentsView;
@@ -29,6 +32,7 @@ export class UnifiedOverlayManager {
   private readyPromise: Promise<void>;
   private sslInfoHandler: SSLInfoHandler;
   private urlAutocompleteHandler: UrlAutocompleteHandler;
+  private blockedPopupsHandler: BlockedPopupsHandler;
   private onVisibilityChange: ((type: OverlayType, visible: boolean) => void) | null = null;
 
   constructor(appWindowId: string, isPrivate: boolean, partitionSetting: string) {
@@ -60,8 +64,12 @@ export class UnifiedOverlayManager {
     this.urlAutocompleteHandler = new UrlAutocompleteHandler();
     this.handlers.set('url-autocomplete', this.urlAutocompleteHandler);
 
+    this.blockedPopupsHandler = new BlockedPopupsHandler();
+    this.handlers.set('blocked-popups', this.blockedPopupsHandler);
+
     // Set up SSL info listeners
     this.sslInfoHandler.setupListeners(this.webContentsViewInstance.webContents);
+    this.blockedPopupsHandler.setupListeners(this.webContentsViewInstance.webContents);
 
     this.readyPromise = new Promise<void>((resolve) => {
       this.webContentsViewInstance.webContents.once('did-finish-load', () => resolve());
@@ -134,6 +142,16 @@ export class UnifiedOverlayManager {
 
   async getSSLContentHeight(): Promise<number> {
     return this.sslInfoHandler.getContentHeight(this.webContentsViewInstance.webContents);
+  }
+
+  // Blocked pop-ups specific
+  setBlockedPopupsOnDismiss(callback: (returnFocus: boolean) => void): void {
+    this.blockedPopupsHandler.setOnDismiss(callback);
+  }
+
+  updateBlockedPopups(data: BlockedPopupsPanelData): void {
+    if (!this.visibleOverlays.has('blocked-popups')) return;
+    this.blockedPopupsHandler.update(this.webContentsViewInstance.webContents, data);
   }
 
   // URL autocomplete: push live updates while the panel is visible

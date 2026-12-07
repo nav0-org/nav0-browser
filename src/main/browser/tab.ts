@@ -41,6 +41,8 @@ import {
   AD_BLOCK_SCRIPT,
 } from '../ad-blocker/ad-block-lists';
 import { SSLManager } from './ssl-manager';
+import { PopupBlockerManager } from './popup-blocker-manager';
+import { BlockedPopup } from '../../types/blocked-popup-types';
 import { ZoomManager } from './zoom-manager';
 import { buildErrorPageScript, NavigationError } from './error-page/error-page';
 import { BuiltInPage, hoverStatusBarScript } from './hover-status-bar-script';
@@ -176,6 +178,9 @@ export class Tab {
   private popupTimestamps: number[] = [];
   private static readonly MAX_POPUPS = 3;
   private static readonly POPUP_WINDOW_MS = 60_000;
+  // Pop-ups refused since the page last loaded, for the address field's
+  // indicator. In memory only, in private windows too.
+  private blockedPopups: BlockedPopup[] = [];
   private _destroyed = false;
   private showingSSLWarning = false;
   private pendingError: NavigationError | null = null;
@@ -492,6 +497,8 @@ export class Tab {
         if (this._destroyed) return;
         // A new document: the last one's permission requests go with it.
         PermissionManager.cancelRequestsForTab(this.id);
+        // So do the pop-ups it had blocked (the address field's indicator).
+        this.clearBlockedPopups();
         const nav = this.webContentsViewInstance.webContents.navigationHistory;
         const fromIndex = this.committedIndex;
         this.committedIndex = nav.getActiveIndex();
@@ -776,8 +783,9 @@ export class Tab {
         }
         if (errorCode === -3) return;
         // The error page has replaced the last document, and its permission
-        // requests with it (see DID_NAVIGATE).
+        // requests and blocked pop-ups with it (see DID_NAVIGATE).
         PermissionManager.cancelRequestsForTab(this.id);
+        this.clearBlockedPopups();
         // The tab is now on the URL that failed, as after a commit.
         this.committedIndex =
           this.webContentsViewInstance.webContents.navigationHistory.getActiveIndex();
@@ -938,6 +946,7 @@ export class Tab {
         // Everything else here is page-driven — a scripted window.open, or a
         // _blank left-click we can't tell apart from one — so it stays subject
         // to flood protection and the popup policy.
+        const openerUrl = webContents.getURL();
         const now = Date.now();
         this.popupTimestamps = this.popupTimestamps.filter((t) => now - t < Tab.POPUP_WINDOW_MS);
 
@@ -945,11 +954,13 @@ export class Tab {
           console.warn(
             `Popup blocked: tab exceeded ${Tab.MAX_POPUPS} automatic popups in ${Tab.POPUP_WINDOW_MS / 1000}s`
           );
+          this.recordBlockedPopup(url, openerUrl);
           return { action: 'deny' };
         }
 
-        if (!this.isPopupAllowedBySettings(url, webContents.getURL())) {
+        if (!this.isPopupAllowedBySettings(PopupBlockerManager.getRuleSettings(), url, openerUrl)) {
           console.warn(`Popup blocked by settings for: ${url}`);
+          this.recordBlockedPopup(url, openerUrl);
           return { action: 'deny' };
         }
 
@@ -995,34 +1006,20 @@ export class Tab {
     });
   }
 
-  private isPopupAllowedBySettings(popupUrl: string, openerUrl: string): boolean {
+  private isPopupAllowedBySettings(
+    s: BrowserSettings,
+    popupUrl: string,
+    openerUrl: string
+  ): boolean {
     try {
-      const stored = DataStoreManager.get(DataStoreConstants.BROWSER_SETTINGS) as BrowserSettings;
-      const s = { ...DEFAULT_BROWSER_SETTINGS, ...stored };
-
       // Get hostnames for both the opener page and the popup destination
-      let openerHostname = '';
-      try {
-        openerHostname = new URL(openerUrl).hostname;
-      } catch {
-        /* ignore */
-      }
-      let popupHostname = '';
-      try {
-        popupHostname = new URL(popupUrl).hostname;
-      } catch {
-        /* ignore */
-      }
-
-      const matchesSite = (hostname: string, sites: string[]) =>
-        (sites || []).some((site) => {
-          const d = site.toLowerCase().trim();
-          return hostname === d || hostname.endsWith('.' + d);
-        });
+      const openerHostname = PopupBlockerManager.hostOf(openerUrl);
+      const popupHostname = PopupBlockerManager.hostOf(popupUrl);
 
       // Check if either the opener or the popup destination matches
       const matchesAny = (sites: string[]) =>
-        matchesSite(openerHostname, sites) || matchesSite(popupHostname, sites);
+        PopupBlockerManager.siteListMatches(sites, openerHostname) ||
+        PopupBlockerManager.siteListMatches(sites, popupHostname);
 
       if (s.popupPolicy === 'allow') {
         return !matchesAny(s.popupBlockedSites);
@@ -1494,6 +1491,13 @@ export class Tab {
     }
   }
 
+  // Sends to the tab's page only if it's one of Nav0's own, which run the
+  // internals preload; a web page never gets it.
+  sendToBuiltInPage(channel: string, data: unknown): void {
+    if (!this.isBuiltInPage()) return;
+    this.getLiveWebContents()?.send(channel, data);
+  }
+
   private isBuiltInPage(): boolean {
     return this.url === '' || this.url.startsWith(InAppUrls.PREFIX);
   }
@@ -1723,6 +1727,7 @@ export class Tab {
     this.sendLoadingState(this.shownLoading);
     this.sendReaderModeAvailability();
     if (this.readerMode.isActive) this.sendReaderModeStateChanged();
+    if (this.blockedPopups.length > 0) this.sendBlockedPopups();
     if (this.isMuted) {
       this.parentAppWindow
         .getBrowserWindowInstance()
@@ -2042,6 +2047,56 @@ export class Tab {
           id: this.id,
           isEligible: this.readerMode.isEligible,
         });
+    } catch {
+      // Window may be closed
+    }
+  }
+
+  // --- Blocked pop-ups (the address field's indicator) ---
+
+  private recordBlockedPopup(url: string, openerUrl: string): void {
+    if (this._destroyed) return;
+    const next = PopupBlockerManager.record(this.blockedPopups, url, openerUrl);
+    // A page calling window.open in a loop for the same URL changes nothing.
+    if (next === this.blockedPopups) return;
+    const countChanged = next.length !== this.blockedPopups.length;
+    this.blockedPopups = next;
+    this.sendBlockedPopups(countChanged);
+  }
+
+  private clearBlockedPopups(): void {
+    if (this.blockedPopups.length === 0) return;
+    this.blockedPopups = [];
+    this.sendBlockedPopups();
+  }
+
+  getBlockedPopups(): BlockedPopup[] {
+    return [...this.blockedPopups];
+  }
+
+  // Takes a pop-up off the list (the user opened it from the panel) and
+  // returns its URL, or null if it's no longer there.
+  takeBlockedPopup(id: string): string | null {
+    const popup = this.blockedPopups.find((p) => p.id === id);
+    if (!popup) return null;
+    this.blockedPopups = this.blockedPopups.filter((p) => p !== popup);
+    this.sendBlockedPopups();
+    return popup.url;
+  }
+
+  // The chrome shows the indicator while the count is above zero, so it only
+  // hears of a new count; an open panel for this tab follows every change.
+  private sendBlockedPopups(countChanged = true): void {
+    try {
+      if (countChanged) {
+        this.parentAppWindow
+          .getBrowserWindowInstance()
+          ?.webContents.send(MainToRendererEventsForBrowserIPC.TAB_BLOCKED_POPUPS_CHANGED, {
+            id: this.id,
+            count: this.blockedPopups.length,
+          });
+      }
+      this.parentAppWindow.blockedPopupsChanged(this.id);
     } catch {
       // Window may be closed
     }

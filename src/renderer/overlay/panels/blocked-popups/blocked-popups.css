@@ -1,0 +1,216 @@
+@import url('../../../styles/global.css');
+
+/* Blocked pop-ups: the popover of the address field's blocked pop-up
+   indicator (DESIGN.md §4.1, §4.4) */
+
+#overlay-blocked-popups {
+  background: transparent;
+  overflow: visible;
+  pointer-events: auto;
+  cursor: default;
+}
+
+/* Hangs 4 px under the address field's trailing buttons, whose bottom edge
+   is 75.5 px down (the 40 px strip, then the 28 px buttons centred in the
+   43 px of toolbar above its bottom line), with its right edge on the field's:
+   82 px in from the window's (the toolbar's 8 px padding, the 32 px ⋮ and
+   downloads buttons with their 2 px gaps, and the field's 6 px margin). The
+   indicator is the first trailing button, so it is always above the panel.
+   In a narrow window the panel slides right to stay whole. */
+.blocked-popups-panel {
+  position: absolute;
+  top: calc(75.5px + var(--spacing-xs));
+  right: max(var(--spacing-sm), min(82px, calc(100% - 340px - var(--spacing-sm))));
+  width: 340px;
+  max-width: calc(100% - 2 * var(--spacing-sm));
+  max-height: calc(100% - 75.5px - 2 * var(--spacing-sm));
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px 14px;
+
+  /* Menu material */
+  background: var(--n-menu-bg);
+  backdrop-filter: var(--n-menu-blur);
+  -webkit-backdrop-filter: var(--n-menu-blur);
+  box-shadow: var(--n-menu-shadow);
+  border-radius: var(--n-r-panel);
+  font-size: 13px;
+  line-height: 18px;
+  color: var(--n-text-2);
+  animation: blocked-popups-reveal 180ms ease-out;
+}
+
+/* The panel takes focus when it opens, so Tab reaches its buttons; it draws
+   no ring of its own. */
+.blocked-popups-panel:focus,
+.blocked-popups-panel:focus-visible {
+  outline: none;
+  box-shadow: var(--n-menu-shadow);
+}
+
+/* Slide in each time the panel is shown (DESIGN.md §3.9). No fade, which
+   would drop the blur until it ended. */
+@keyframes blocked-popups-reveal {
+  from {
+    transform: translateY(-8px);
+  }
+  to {
+    transform: translateY(0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .blocked-popups-panel {
+    animation: none;
+  }
+}
+
+.blocked-popups-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.blocked-popups-header strong {
+  flex: 1;
+  font-size: 13px;
+  line-height: 18px;
+  font-weight: 600;
+  color: var(--n-text-1);
+}
+
+.blocked-popups-header-icon {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  color: var(--n-text-2);
+}
+
+.blocked-popups-header-icon svg {
+  flex-shrink: 0;
+  width: 16px;
+  height: 16px;
+}
+
+/* No padding: the UA button padding would squeeze the glyph. */
+.blocked-popups-close {
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  background: none;
+  border: none;
+  cursor: pointer;
+  color: var(--n-text-3);
+  border-radius: var(--n-r-icon);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.blocked-popups-close svg {
+  flex-shrink: 0;
+  width: 14px;
+  height: 14px;
+}
+
+.blocked-popups-close:hover {
+  background-color: var(--n-fill-2);
+  color: var(--n-text-1);
+}
+
+.blocked-popups-detail {
+  margin: 0;
+  color: var(--n-text-2);
+}
+
+/* The pop-ups: host over URL, Open on the right. Long lists scroll. */
+.blocked-popups-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  overflow-y: auto;
+  min-height: 0;
+  border-top: 1px solid var(--n-menu-line);
+}
+
+.blocked-popups-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--n-menu-line);
+}
+
+.blocked-popups-row-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.blocked-popups-host,
+.blocked-popups-url {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.blocked-popups-host {
+  font-size: 13px;
+  line-height: 18px;
+  font-weight: 500;
+  color: var(--n-text-1);
+}
+
+.blocked-popups-url {
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--n-text-3);
+}
+
+.blocked-popups-open {
+  flex: none;
+}
+
+/* One "Always Allow" (or its note) per site the pop-ups came from: normally
+   just the page's. */
+.blocked-popups-footer {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-sm);
+  flex-shrink: 0;
+}
+
+/* "Always Allow Pop-ups from <site>" fills the row; a long host is cut. */
+.blocked-popups-allow {
+  width: 100%;
+  min-width: 0;
+}
+
+.blocked-popups-allow span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* After "Always Allow": the site is on the allowed list. */
+.blocked-popups-note {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  color: var(--n-text-2);
+}
+
+.blocked-popups-note svg {
+  flex: none;
+  width: 14px;
+  height: 14px;
+}
+
+.blocked-popups-note span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}

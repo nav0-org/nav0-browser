@@ -528,6 +528,28 @@ export function init() {
     hideSSLInfo: (appWindowId: string) => {
       ipcRenderer.send(RendererToMainEventsForBrowserIPC.HIDE_SSL_INFO, appWindowId);
     },
+    showBlockedPopups: (appWindowId: string) => {
+      ipcRenderer.send(RendererToMainEventsForBrowserIPC.SHOW_BLOCKED_POPUPS, appWindowId);
+    },
+    hideBlockedPopups: (appWindowId: string) => {
+      ipcRenderer.send(RendererToMainEventsForBrowserIPC.HIDE_BLOCKED_POPUPS, appWindowId);
+    },
+    openBlockedPopup: (appWindowId: string, tabId: string, popupId: string) => {
+      ipcRenderer.send(
+        RendererToMainEventsForBrowserIPC.OPEN_BLOCKED_POPUP,
+        appWindowId,
+        tabId,
+        popupId
+      );
+    },
+    alwaysAllowPopups: (appWindowId: string, tabId: string, site: string) => {
+      ipcRenderer.send(
+        RendererToMainEventsForBrowserIPC.ALWAYS_ALLOW_POPUPS,
+        appWindowId,
+        tabId,
+        site
+      );
+    },
     showAboutPanel: async () => {
       return ipcRenderer.send(RendererToMainEventsForBrowserIPC.SHOW_ABOUT_PANEL);
     },
@@ -767,6 +789,16 @@ export function init() {
     },
     onTabMutedChanged: (callback: (data: { id: string; isMuted: boolean }) => void) => {
       ipcRenderer.on(MainToRendererEventsForBrowserIPC.TAB_MUTED_CHANGED, (_event, data) =>
+        callback(data)
+      );
+    },
+    onBrowserSettingsChanged: (callback: (data: { keys: string[] }) => void) => {
+      ipcRenderer.on(MainToRendererEventsForBrowserIPC.BROWSER_SETTINGS_CHANGED, (_event, data) =>
+        callback(data)
+      );
+    },
+    onTabBlockedPopupsChanged: (callback: (data: { id: string; count: number }) => void) => {
+      ipcRenderer.on(MainToRendererEventsForBrowserIPC.TAB_BLOCKED_POPUPS_CHANGED, (_event, data) =>
         callback(data)
       );
     },

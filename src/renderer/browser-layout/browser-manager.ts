@@ -38,6 +38,7 @@ export class BrowserTabManager {
   private downloadsStatus: HTMLElement;
   private readerModeButton: HTMLButtonElement;
   private pdfDownloadButton: HTMLButtonElement;
+  private popupBlockedButton: HTMLButtonElement;
   private sslIndicator: HTMLButtonElement;
   private trafficLightCloseButton: HTMLButtonElement | null;
   private trafficLightZoomButton: HTMLButtonElement | null;
@@ -131,6 +132,7 @@ export class BrowserTabManager {
     this.downloadsStatus = document.getElementById('downloads-status') as HTMLElement;
     this.readerModeButton = document.getElementById('reader-mode-button') as HTMLButtonElement;
     this.pdfDownloadButton = document.getElementById('pdf-download-button') as HTMLButtonElement;
+    this.popupBlockedButton = document.getElementById('popup-blocked-button') as HTMLButtonElement;
     this.sslIndicator = document.getElementById('ssl-indicator') as HTMLButtonElement;
     this.trafficLightCloseButton = document.getElementById(
       'traffic-light-close'
@@ -233,6 +235,11 @@ export class BrowserTabManager {
     // PDF download button
     this.pdfDownloadButton.addEventListener('click', () => {
       window.BrowserAPI.downloadCurrentPdf(this.appWindowId, this.activeTabId);
+    });
+
+    // Blocked pop-up indicator: opens (or closes) the panel listing them
+    this.popupBlockedButton.addEventListener('click', () => {
+      window.BrowserAPI.showBlockedPopups(this.appWindowId);
     });
 
     // URL input - navigate on Enter key. If a suggestion is highlighted in the
@@ -345,6 +352,7 @@ export class BrowserTabManager {
       this.forwardButton.disabled = !newActiveTab.canGoForward;
       this.handleBookmark();
       this.updateReaderModeButton();
+      this.updatePopupBlockedButton();
       this.updateSSLIndicator();
       this.updateRefreshButton();
     });
@@ -441,6 +449,15 @@ export class BrowserTabManager {
       this.getTabById(data.id)?.setMuted(data.isMuted);
     });
 
+    // A tab's page had a pop-up blocked, or its list emptied (it navigated,
+    // or the last one was opened from the panel)
+    window.BrowserAPI.onTabBlockedPopupsChanged((data: { id: string; count: number }) => {
+      const tab = this.getTabById(data.id);
+      if (!tab) return;
+      tab.blockedPopupCount = data.count;
+      if (data.id === this.activeTabId) this.updatePopupBlockedButton();
+    });
+
     window.BrowserAPI.onTabFaviconUpdated((data: { id: string; faviconUrl: string | null }) => {
       const tab = this.getTabById(data.id);
       if (data.faviconUrl) tab?.updateTabFavicon(data.faviconUrl);
@@ -498,7 +515,9 @@ export class BrowserTabManager {
             ? this.optionsButton
             : data.type === 'ssl-info'
               ? this.sslIndicator
-              : null;
+              : data.type === 'blocked-popups'
+                ? this.popupBlockedButton
+                : null;
         opener?.setAttribute('aria-expanded', String(data.visible));
         if (data.returnFocus) opener?.focus();
       }
@@ -671,6 +690,15 @@ export class BrowserTabManager {
       this.readerModeButton.classList.remove('active');
       this.readerModeButton.title = 'Reader mode';
     }
+  }
+
+  // Only for the active tab, and only while its page has had pop-ups blocked.
+  private updatePopupBlockedButton(): void {
+    const count = this.getTabById(this.activeTabId)?.blockedPopupCount ?? 0;
+    this.popupBlockedButton.hidden = count === 0;
+    const label = count > 1 ? `${count} pop-ups blocked` : 'Pop-up blocked';
+    this.popupBlockedButton.title = label;
+    this.popupBlockedButton.setAttribute('aria-label', label);
   }
 
   private updatePdfDownloadButton(): void {

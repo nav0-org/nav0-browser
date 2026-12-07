@@ -318,6 +318,9 @@ declare global {
       signalOverlayRendererReady: () => void;
       onTabLoadingChanged: (callback: (data: { id: string; isLoading: boolean }) => void) => void;
       onTabMutedChanged: (callback: (data: { id: string; isMuted: boolean }) => void) => void;
+      onTabBlockedPopupsChanged: (callback: (data: { id: string; count: number }) => void) => void;
+      // Built-in pages: main changed these browser-settings keys itself.
+      onBrowserSettingsChanged: (callback: (data: { keys: string[] }) => void) => void;
       onTabPinned: (callback: (data: { id: string }) => void) => void;
       onTabUnpinned: (callback: (data: { id: string }) => void) => void;
       onTabsReordered: (callback: (data: { order: string[] }) => void) => void;
@@ -345,6 +348,12 @@ declare global {
         data: { sslStatus: string; sslDetails: any; url: string }
       ) => void;
       hideSSLInfo: (appWindowId: string) => void;
+
+      // Blocked pop-ups (the address field's indicator and its panel)
+      showBlockedPopups: (appWindowId: string) => void;
+      hideBlockedPopups: (appWindowId: string) => void;
+      openBlockedPopup: (appWindowId: string, tabId: string, popupId: string) => void;
+      alwaysAllowPopups: (appWindowId: string, tabId: string, site: string) => void;
 
       // Issue report
       showIssueReport: (appWindowId: string) => Promise<any>;

@@ -563,13 +563,16 @@ body.is-private .nav-bar {
   background-color: var(--n-fill-2);
 }
 
-/* While its popover is open, the ⋮ button and the security indicator keep the
-   pressed fill (browser-manager.ts mirrors the overlay in aria-expanded). The
-   :hover forms out-rank the hover fills, which can linger under the overlay. */
+/* While its popover is open, the ⋮ button, the security indicator and the
+   blocked pop-up indicator keep the pressed fill (browser-manager.ts mirrors
+   the overlay in aria-expanded). The :hover forms out-rank the hover fills,
+   which can linger under the overlay. */
 .nav-bar .btn-icon.rounded-circle[aria-expanded='true'],
 .nav-bar .btn-icon.rounded-circle[aria-expanded='true']:hover,
 .address-bar .ssl-indicator[aria-expanded='true'],
-.address-bar .ssl-indicator[aria-expanded='true']:hover {
+.address-bar .ssl-indicator[aria-expanded='true']:hover,
+.address-bar .popup-blocked-btn[aria-expanded='true'],
+.address-bar .popup-blocked-btn[aria-expanded='true']:hover {
   background-color: var(--n-fill-2);
   /* The open popover has the keyboard, so its button shows no focus ring. */
   box-shadow: none;
@@ -781,8 +784,9 @@ body.is-private .nav-bar > .btn-icon:disabled {
   text-decoration: line-through;
 }
 
-/* Trailing field buttons (reader, PDF, bookmark, reading queue):
-   neutral by default, accent-on-soft when active. */
+/* Trailing field buttons (blocked pop-ups, reader, PDF, bookmark, reading
+   queue): neutral by default, accent-on-soft when active. The blocked pop-up
+   indicator is a notice, not an alarm: neutral like the rest, never red. */
 .address-bar .btn-icon:not(.ssl-indicator) {
   color: var(--n-text-3);
 }
