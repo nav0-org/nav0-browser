@@ -1,3 +1,5 @@
+import { isLocalAddressInput } from '../../common/address-input';
+
 export interface CLIArgs {
   isPrivate: boolean;
   urls: string[];
@@ -28,17 +30,25 @@ function isElectronInternalFlag(arg: string): boolean {
   return ELECTRON_FLAG_PREFIXES.some((p) => arg.startsWith(p));
 }
 
+const SCHEME_RE = /^[a-z][a-z0-9+.-]*:\/\//i;
+
 function looksLikeUrl(value: string): boolean {
   if (!value || value.startsWith('-')) return false;
   // Allow explicit schemes
-  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(value)) return true;
+  if (SCHEME_RE.test(value)) return true;
+  // A local host (localhost:3000, 192.168.1.1, printer.local, [::1]:8080) or
+  // any host with a port (devbox:8080), with an optional path/query/fragment
+  if (isLocalAddressInput(value)) return true;
+  if (/^[^\s/?#@:[\]]+:\d{1,5}(?:[/?#].*)?$/.test(value)) return true;
   // Bare domain or domain with path/query/fragment
   return /^[^\s/?#]+\.[^\s/?#]+(?:[/?#].*)?$/i.test(value);
 }
 
+// Local hosts load over http://, as when typed in the address bar: they rarely
+// have a certificate. Every other scheme-less value gets https://.
 function normalizeUrl(value: string): string {
-  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(value)) return value;
-  return `https://${value}`;
+  if (SCHEME_RE.test(value)) return value;
+  return `${isLocalAddressInput(value) ? 'http' : 'https'}://${value}`;
 }
 
 /**

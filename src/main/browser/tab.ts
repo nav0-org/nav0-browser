@@ -49,7 +49,8 @@ import { FaviconCache } from './favicon-cache';
 import {
   DOMAIN_PATTERN,
   EXTERNAL_PROTOCOL_RE,
-  looksLikeLocalhostInput,
+  isLocalAddressInput,
+  isLocalUrl,
 } from '../../common/address-input';
 
 // Rank Chromium's discovered favicons by URL size hints so the caller can try
@@ -314,19 +315,22 @@ export class Tab {
     } else if (this.url.startsWith('file://')) {
       urlToLoad = this.url;
       preloadScriptToLoad = null;
-    } else if (this.url.startsWith('http://') && !this.isLocalhost(this.url)) {
+    } else if (this.url.startsWith('http://') && !isLocalUrl(this.url)) {
       // Force HTTP to HTTPS — if the certificate is invalid, the
-      // certificate-error handler will show the interstitial warning.
+      // certificate-error handler will show the interstitial warning. Local
+      // hosts (src/common/address-input.ts) keep the http:// asked for: this
+      // also runs when a tab is restored or woken from hibernation.
       this.url = this.url.replace(/^http:\/\//, 'https://');
       urlToLoad = this.url;
       preloadScriptToLoad = WEB_CONTENT_PRELOAD_WEBPACK_ENTRY;
     } else if (this.url.startsWith('http://') || this.url.startsWith('https://')) {
       urlToLoad = this.url;
       preloadScriptToLoad = WEB_CONTENT_PRELOAD_WEBPACK_ENTRY;
-    } else if (looksLikeLocalhostInput(this.url)) {
-      // Bare localhost-style inputs (localhost:3000, 127.0.0.1, myapp.local,
-      // foo.test) should load directly over HTTP — they rarely have valid
-      // TLS certs, and forcing HTTPS breaks reverse-proxy and dev-server flows.
+    } else if (isLocalAddressInput(this.url)) {
+      // Local hosts typed without a scheme (localhost:3000, 192.168.1.1,
+      // printer.local, [::1]:8080) load directly over HTTP — they rarely have
+      // valid TLS certs, and forcing HTTPS breaks routers, printers,
+      // reverse-proxy and dev-server flows.
       this.url = 'http://' + this.url;
       urlToLoad = this.url;
       preloadScriptToLoad = WEB_CONTENT_PRELOAD_WEBPACK_ENTRY;
@@ -2148,20 +2152,6 @@ export class Tab {
     return (
       !this.url.startsWith(InAppUrls.PREFIX) && this.url !== '' && !this.url.startsWith('file://')
     );
-  }
-
-  private isLocalhost(url: string): boolean {
-    try {
-      const hostname = new URL(url).hostname;
-      return (
-        hostname === 'localhost' ||
-        hostname === '127.0.0.1' ||
-        hostname === '::1' ||
-        hostname === '[::1]'
-      );
-    } catch {
-      return false;
-    }
   }
 
   //for handling right clicks
