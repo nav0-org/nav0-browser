@@ -327,8 +327,13 @@ export abstract class SettingsEnforcer {
           proxyRules.push(`https=${settings.proxyHttpHost}:${settings.proxyHttpPort}`);
         }
         if (settings.proxySocksHost && settings.proxySocksPort) {
-          const socksVersion = settings.proxySocksVersion === '4' ? 'socks4' : 'socks5';
-          proxyRules.push(`${socksVersion}=${settings.proxySocksHost}:${settings.proxySocksPort}`);
+          // `socks=` is Chromium's SOCKS proxy for every scheme the rules above
+          // don't cover (all of them when it's the only one). A `socks5=` key
+          // isn't in its grammar: Chromium ignores it and connects directly.
+          const socksScheme = settings.proxySocksVersion === '4' ? 'socks4' : 'socks5';
+          proxyRules.push(
+            `socks=${socksScheme}://${settings.proxySocksHost}:${settings.proxySocksPort}`
+          );
         }
         ses.setProxy({
           proxyRules: proxyRules.join(';'),
