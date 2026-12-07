@@ -55,6 +55,7 @@ export abstract class AppWindowManager {
             faviconUrl: request.faviconUrl,
             isInsecureBlocked: request.isInsecureBlocked,
             isFloodBlocked: request.isFloodBlocked,
+            canRemember: !PermissionManager.isGrantAskedEveryTime(request.permission),
           };
           window.showPermissionPrompt(promptData);
         }

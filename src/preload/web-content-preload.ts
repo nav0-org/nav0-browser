@@ -6,20 +6,29 @@
  * we use a MutationObserver to inject a <script> tag into the main-world
  * DOM the moment <html> appears — before any <head> scripts execute.
  *
- * The injected polyfill wraps navigator.geolocation so that when the native
- * provider fails with POSITION_UNAVAILABLE or TIMEOUT (e.g. Linux without
- * Google API key), it falls back to an IP-based lookup performed by the main
- * process via IPC (bypassing renderer CSP / network restrictions).
+ * The injected polyfill wraps navigator.geolocation so that when the system
+ * provider can't give a position (POSITION_UNAVAILABLE, e.g. Linux without a
+ * location service), it falls back to an IP-based lookup done by the main
+ * process. That happens only after the user allowed location: the provider
+ * reports POSITION_UNAVAILABLE only once permission is granted, and the main
+ * process checks the grant again before looking anything up.
  */
 
 import { contextBridge, ipcRenderer, webFrame } from 'electron';
 import { RendererToMainEventsForBrowserIPC } from '../constants/app-constants';
+import type { IpGeolocationResult } from '../types/geolocation-types';
 
-// Expose a function the main-world polyfill can call to get IP geolocation
-// from the main process (uses Electron net.fetch, immune to page CSP).
+// The main-world polyfill's way to the IP lookup. Resolves to null when no
+// position could be found; rejects when the page holds no location permission.
 contextBridge.exposeInMainWorld('__Nav0Geo', {
-  getPosition: (): Promise<{ latitude: number; longitude: number } | null> =>
-    ipcRenderer.invoke('get-ip-geolocation'),
+  getPosition: async (): Promise<{ latitude: number; longitude: number } | null> => {
+    const result: IpGeolocationResult = await ipcRenderer.invoke(
+      RendererToMainEventsForBrowserIPC.WEB_CONTENT_IP_GEOLOCATION
+    );
+    if (result.status === 'denied') throw new Error('Location permission not granted');
+    if (result.status !== 'ok') return null;
+    return { latitude: result.latitude, longitude: result.longitude };
+  },
 });
 
 contextBridge.exposeInMainWorld('__Nav0Share', {
@@ -138,65 +147,162 @@ const POLYFILL_CODE = `
 (function() {
   if (window.__Nav0GeolocationPatched) return;
   window.__Nav0GeolocationPatched = true;
+  if (!navigator.geolocation) return;
 
-  var nativeGetCurrentPosition = navigator.geolocation.getCurrentPosition.bind(navigator.geolocation);
-  var nativeWatchPosition = navigator.geolocation.watchPosition.bind(navigator.geolocation);
+  var geo = navigator.geolocation;
+  var nativeGetCurrentPosition = geo.getCurrentPosition.bind(geo);
+  var nativeWatchPosition = geo.watchPosition.bind(geo);
+  var nativeClearWatch = geo.clearWatch.bind(geo);
+  var POSITION_UNAVAILABLE = 2;
+  var TIMEOUT = 3;
+  var MAX_TIMER_MS = 2147483647;
+  var activeWatches = {};
+  // Set once the system provider has answered POSITION_UNAVAILABLE in this
+  // document, which it does only after the user allowed location. It won't do
+  // better while the document lasts (Chromium asks it again only every 10 s or
+  // so), so later calls go to the fallback at once; the main process still
+  // checks the permission before every lookup.
+  var providerUnavailable = false;
 
-  function ipFallback(success, error) {
-    if (!window.__Nav0Geo || !window.__Nav0Geo.getPosition) {
-      if (error) error({ code: 2, message: 'Position unavailable', PERMISSION_DENIED: 1, POSITION_UNAVAILABLE: 2, TIMEOUT: 3 });
-      return;
-    }
-    window.__Nav0Geo.getPosition()
-      .then(function(result) {
-        if (!result) throw new Error('No result');
-        success({
-          coords: {
-            latitude: result.latitude,
-            longitude: result.longitude,
-            accuracy: 5000,
-            altitude: null,
-            altitudeAccuracy: null,
-            heading: null,
-            speed: null
-          },
-          timestamp: Date.now()
-        });
-      })
-      .catch(function() {
-        if (error) {
-          error({ code: 2, message: 'Position unavailable', PERMISSION_DENIED: 1, POSITION_UNAVAILABLE: 2, TIMEOUT: 3 });
-        }
-      });
+  function positionError(code, message) {
+    return { code: code, message: message, PERMISSION_DENIED: 1, POSITION_UNAVAILABLE: 2, TIMEOUT: 3 };
   }
 
-  navigator.geolocation.getCurrentPosition = function(success, error, options) {
-    var opts = Object.assign({}, options);
-    if (!opts.timeout || opts.timeout > 5000) opts.timeout = 5000;
-    nativeGetCurrentPosition(success, function(err) {
-      if (err && (err.code === 2 || err.code === 3)) {
-        ipFallback(success, error);
-      } else if (error) {
-        error(err);
+  function unavailableError() {
+    return positionError(POSITION_UNAVAILABLE, 'Position unavailable');
+  }
+
+  function always() {
+    return true;
+  }
+
+  // When the caller's own timeout runs out, counted from the call as Chromium
+  // counts it. Infinity when the caller set none.
+  function deadlineFor(options) {
+    var timeout = options && typeof options.timeout === 'number' && options.timeout >= 0
+      ? options.timeout : Infinity;
+    return Date.now() + timeout;
+  }
+
+  // The IP-based fallback: the one place it's used. Only after the system
+  // provider answered POSITION_UNAVAILABLE. The main process looks the
+  // position up only if the page's origin holds location permission; if it
+  // doesn't, onDenied runs instead (or the provider's error is reported).
+  function approximatePositionFallback(providerError, deadline, isWanted, success, error, onDenied) {
+    var settled = false;
+    var timer = null;
+    function settle() {
+      if (settled) return false;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      return isWanted();
+    }
+    function fail(err) {
+      if (settle() && error) error(err);
+    }
+    if (!window.__Nav0Geo || !window.__Nav0Geo.getPosition) {
+      fail(providerError);
+      return;
+    }
+    var remaining = deadline - Date.now();
+    if (remaining <= 0) {
+      fail(positionError(TIMEOUT, 'Timeout expired'));
+      return;
+    }
+    if (remaining <= MAX_TIMER_MS) {
+      timer = setTimeout(function() { fail(positionError(TIMEOUT, 'Timeout expired')); }, remaining);
+    }
+    window.__Nav0Geo.getPosition().then(function(result) {
+      if (!result) {
+        fail(providerError);
+        return;
       }
-    }, opts);
+      if (!settle()) return;
+      success({
+        coords: {
+          latitude: result.latitude,
+          longitude: result.longitude,
+          accuracy: 5000,
+          altitude: null,
+          altitudeAccuracy: null,
+          heading: null,
+          speed: null
+        },
+        timestamp: Date.now()
+      });
+    }, function() {
+      if (!onDenied) {
+        fail(providerError);
+      } else if (settle()) {
+        onDenied();
+      }
+    });
+  }
+
+  geo.getCurrentPosition = function(success, error, options) {
+    var deadline = deadlineFor(options);
+    function viaProvider() {
+      nativeGetCurrentPosition(success, function(err) {
+        if (err && err.code === POSITION_UNAVAILABLE) {
+          providerUnavailable = true;
+          approximatePositionFallback(err, deadline, always, success, error);
+        } else if (error) {
+          error(err);
+        }
+      }, options);
+    }
+    if (providerUnavailable && typeof success === 'function') {
+      approximatePositionFallback(unavailableError(), deadline, always, success, error, viaProvider);
+    } else {
+      viaProvider();
+    }
   };
 
-  navigator.geolocation.watchPosition = function(success, error, options) {
-    var fallbackDone = false;
-    var opts = Object.assign({}, options);
-    if (!opts.timeout || opts.timeout > 5000) opts.timeout = 5000;
-    var watchId = nativeWatchPosition(function(pos) {
-      success(pos);
-    }, function(err) {
-      if (err && (err.code === 2 || err.code === 3) && !fallbackDone) {
-        fallbackDone = true;
-        ipFallback(success, error);
-      } else if (error) {
-        error(err);
+  geo.watchPosition = function(success, error, options) {
+    // Where the watch's fallback is: 'none' (not used), 'pending' (looking),
+    // 'answered' (it gave the watch a position) or 'failed' (it reported an
+    // error).
+    var fallback = 'none';
+    var deadline = deadlineFor(options);
+    function isWanted() {
+      return activeWatches[watchId] === true;
+    }
+    function fallBack(providerError, onDenied) {
+      fallback = 'pending';
+      approximatePositionFallback(providerError, deadline, isWanted, function(position) {
+        fallback = 'answered';
+        success(position);
+      }, function(err) {
+        fallback = 'failed';
+        if (error) error(err);
+      }, onDenied);
+    }
+    var watchId = nativeWatchPosition(success, function(err) {
+      if (err && err.code === POSITION_UNAVAILABLE) {
+        providerUnavailable = true;
+        if (fallback === 'none') {
+          fallBack(err);
+          return;
+        }
+        // The provider keeps reporting it every few seconds. While the
+        // fallback is looking, or once it has given a position, that's
+        // nothing new for the page.
+        if (fallback !== 'failed') return;
       }
-    }, opts);
+      if (error) error(err);
+    }, options);
+    activeWatches[watchId] = true;
+    if (providerUnavailable) {
+      fallBack(unavailableError(), function() {
+        fallback = 'none';
+      });
+    }
     return watchId;
+  };
+
+  geo.clearWatch = function(watchId) {
+    delete activeWatches[watchId];
+    return nativeClearWatch(watchId);
   };
 })();
 `;

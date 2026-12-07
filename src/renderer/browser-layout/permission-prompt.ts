@@ -9,6 +9,7 @@ interface PermissionPromptData {
   faviconUrl: string | null;
   isInsecureBlocked: boolean;
   isFloodBlocked: boolean;
+  canRemember: boolean;
 }
 
 let stripContainer: HTMLElement;
@@ -56,6 +57,10 @@ function updateStrip(data: PermissionPromptData): void {
 
   // Notes
   if (privateNote) privateNote.hidden = !data.isPrivate;
+
+  // Screen sharing grants are never kept: no Always buttons.
+  if (alwaysAllowBtn) alwaysAllowBtn.hidden = !data.canRemember;
+  if (alwaysDenyBtn) alwaysDenyBtn.hidden = !data.canRemember;
 
   // Button states
   if (data.isInsecureBlocked) {

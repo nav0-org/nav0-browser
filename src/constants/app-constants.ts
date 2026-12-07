@@ -231,6 +231,10 @@ export abstract class RendererToMainEventsForBrowserIPC {
   public static readonly DIALOG_RESPONSE = 'browser:dialog-response';
   public static readonly WEB_CONTENT_DIALOG_REQUEST = 'webcontent:dialog-request';
 
+  // Approximate (IP-based) position for the web-content geolocation shim, when
+  // the system location provider has none
+  public static readonly WEB_CONTENT_IP_GEOLOCATION = 'webcontent:ip-geolocation';
+
   // Basic auth overlay
   public static readonly HIDE_BASIC_AUTH_OVERLAY = 'browser:hide-basic-auth-overlay';
   public static readonly BASIC_AUTH_RESPONSE = 'browser:basic-auth-response';

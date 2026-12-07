@@ -37,6 +37,9 @@ export interface PermissionPromptData {
   faviconUrl: string | null;
   isInsecureBlocked: boolean;
   isFloodBlocked: boolean;
+  // Whether Always Allow and Always Deny are offered. Not for screen sharing,
+  // whose grants are never kept.
+  canRemember: boolean;
 }
 
 export interface AppWindowOptions {

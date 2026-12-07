@@ -2,7 +2,6 @@ import {
   session,
   WebContents,
   ipcMain,
-  net,
   clipboard,
   desktopCapturer,
   systemPreferences,
@@ -12,10 +11,12 @@ import { v4 as uuid } from 'uuid';
 import { PartitionNames, RendererToMainEventsForBrowserIPC } from '../../constants/app-constants';
 import type { Database as DatabaseType } from 'better-sqlite3';
 import { FaviconCache } from './favicon-cache';
+import type { IpGeolocationResult } from '../../types/geolocation-types';
 
 // Types
 type SessionDecision = 'allowed_session' | 'denied_session';
 type PersistentDecision = 'allowed_persistent' | 'denied_persistent';
+type ApproximatePosition = { latitude: number; longitude: number };
 
 export interface PermissionRequest {
   id: string;
@@ -95,6 +96,13 @@ export class PermissionManager {
   // Sensitive permissions that require HTTPS
   static readonly SENSITIVE_PERMISSIONS = new Set(['media', 'geolocation', 'display-capture']);
 
+  // What a screen capture request is asked about and keyed under. Electron
+  // reports every screen capture as `media` with no media types
+  // (isScreenCaptureRequest()). Each one is asked about as screen sharing,
+  // every time: no grant is stored or reused for it (see
+  // isGrantAskedEveryTime()).
+  static readonly SCREEN_CAPTURE_PERMISSION = 'display-capture';
+
   static readonly FLOOD_LIMIT = 3;
   static readonly FLOOD_WINDOW_MS = 10000;
   static readonly PERMISSION_EXPIRY_DAYS = 90;
@@ -124,7 +132,7 @@ export class PermissionManager {
     ses.setPermissionRequestHandler(
       (
         webContents: WebContents,
-        permission: string,
+        requestedPermission: string,
         callback: (granted: boolean) => void,
         details:
           | Electron.PermissionRequest
@@ -132,6 +140,13 @@ export class PermissionManager {
           | Electron.FilesystemPermissionRequest
           | Electron.OpenExternalPermissionRequest
       ) => {
+        // Screen sharing is its own permission, keyed before anything else
+        // looks at the request.
+        const permission = PermissionManager.isScreenCaptureRequest(requestedPermission, details)
+          ? PermissionManager.SCREEN_CAPTURE_PERMISSION
+          : requestedPermission;
+        const grantAskedEveryTime = PermissionManager.isGrantAskedEveryTime(permission);
+
         // Auto-grant certain permissions
         if (PermissionManager.AUTO_GRANT_PERMISSIONS.has(permission)) {
           callback(true);
@@ -175,7 +190,7 @@ export class PermissionManager {
           (!topIsSecure || !iframeIsSecure);
 
         // Check stored persistent decisions (not in private mode)
-        if (!isPrivate && !isInsecureBlocked) {
+        if (!isPrivate && !isInsecureBlocked && !grantAskedEveryTime) {
           const persistent = PermissionManager.getPersistentDecision(origin, permission);
           if (persistent === 'allowed_persistent') {
             PermissionManager.touchPersistentDecision(origin, permission);
@@ -195,7 +210,7 @@ export class PermissionManager {
 
         // Check session decisions
         const sessionKey = PermissionManager.sessionKey(tabId, origin, permission);
-        const sessionDecision = PermissionManager.sessionPermissions.get(sessionKey);
+        const sessionDecision = PermissionManager.sessionDecisionFor(sessionKey, permission);
         if (sessionDecision === 'allowed_session') {
           PermissionManager.resolveGrant(
             true,
@@ -502,7 +517,7 @@ export class PermissionManager {
   private static evaluateStoredDecision(request: PermissionRequest): boolean | null {
     const { tabId, origin, permission, isPrivate, isInsecureBlocked } = request;
     if (isInsecureBlocked) return null;
-    if (!isPrivate) {
+    if (!isPrivate && !PermissionManager.isGrantAskedEveryTime(permission)) {
       const persistent = PermissionManager.getPersistentDecision(origin, permission);
       if (persistent === 'allowed_persistent') {
         PermissionManager.touchPersistentDecision(origin, permission);
@@ -511,10 +526,23 @@ export class PermissionManager {
       if (persistent === 'denied_persistent') return false;
     }
     const sessionKey = PermissionManager.sessionKey(tabId, origin, permission);
-    const sessionDecision = PermissionManager.sessionPermissions.get(sessionKey);
+    const sessionDecision = PermissionManager.sessionDecisionFor(sessionKey, permission);
     if (sessionDecision === 'allowed_session') return true;
     if (sessionDecision === 'denied_session') return false;
     return null;
+  }
+
+  // The decision the tab holds for a site in this session, if any. A grant
+  // for a permission whose grants are never kept never counts.
+  private static sessionDecisionFor(
+    sessionKey: string,
+    permission: string
+  ): SessionDecision | undefined {
+    const decision = PermissionManager.sessionPermissions.get(sessionKey);
+    if (decision === 'allowed_session' && PermissionManager.isGrantAskedEveryTime(permission)) {
+      return undefined;
+    }
+    return decision;
   }
 
   // ─── Prompt Response ─────────────────────────────────────────────
@@ -537,38 +565,51 @@ export class PermissionManager {
       PermissionManager.resolveGrant(granted, permission, request.mediaTypes, callbacks);
     };
 
-    switch (decision) {
-      case 'allow_once':
-        PermissionManager.sessionPermissions.set(sessionKey, 'allowed_session');
-        invokeAll(true);
-        break;
-
-      case 'always_allow':
-        if (isPrivate) {
-          PermissionManager.sessionPermissions.set(sessionKey, 'allowed_session');
-        } else {
-          PermissionManager.storePersistentDecision(origin, permission, 'allowed_persistent');
-        }
-        invokeAll(true);
-        break;
-
-      case 'deny_once':
+    if (PermissionManager.isGrantAskedEveryTime(permission)) {
+      // A grant answers this request alone and is never kept. A denial holds
+      // for the tab while it stays on the site, as Deny Once does for every
+      // other permission, so the site doesn't ask again.
+      const granted = decision === 'allow_once' || decision === 'always_allow';
+      // A request refused only because the site asked too often in a short
+      // time isn't the user's answer, so it isn't kept.
+      if ((decision === 'deny_once' || decision === 'always_deny') && !request.isFloodBlocked) {
         PermissionManager.sessionPermissions.set(sessionKey, 'denied_session');
-        invokeAll(false);
-        break;
+      }
+      invokeAll(granted);
+    } else {
+      switch (decision) {
+        case 'allow_once':
+          PermissionManager.sessionPermissions.set(sessionKey, 'allowed_session');
+          invokeAll(true);
+          break;
 
-      case 'always_deny':
-        if (isPrivate) {
+        case 'always_allow':
+          if (isPrivate) {
+            PermissionManager.sessionPermissions.set(sessionKey, 'allowed_session');
+          } else {
+            PermissionManager.storePersistentDecision(origin, permission, 'allowed_persistent');
+          }
+          invokeAll(true);
+          break;
+
+        case 'deny_once':
           PermissionManager.sessionPermissions.set(sessionKey, 'denied_session');
-        } else {
-          PermissionManager.storePersistentDecision(origin, permission, 'denied_persistent');
-        }
-        invokeAll(false);
-        break;
+          invokeAll(false);
+          break;
 
-      default:
-        invokeAll(false);
-        break;
+        case 'always_deny':
+          if (isPrivate) {
+            PermissionManager.sessionPermissions.set(sessionKey, 'denied_session');
+          } else {
+            PermissionManager.storePersistentDecision(origin, permission, 'denied_persistent');
+          }
+          invokeAll(false);
+          break;
+
+        default:
+          invokeAll(false);
+          break;
+      }
     }
 
     // Hide the prompt
@@ -932,6 +973,24 @@ export class PermissionManager {
     }
   }
 
+  // A `media` request with no camera or microphone in it. Every camera or
+  // microphone request names its device types; a request that names none
+  // captures the screen (or system audio with it). Chromium never passes on a
+  // request that mixes a device with a screen source.
+  static isScreenCaptureRequest(permission: string, details: unknown): boolean {
+    return (
+      permission === 'media' &&
+      PermissionManager.extractMediaTypes(permission, details).length === 0
+    );
+  }
+
+  // Permissions whose grants are never stored or reused, so every Allow
+  // answers one request: screen captures. Only a denial is kept, for the tab
+  // while it stays on the site.
+  static isGrantAskedEveryTime(permission: string): boolean {
+    return permission === PermissionManager.SCREEN_CAPTURE_PERMISSION;
+  }
+
   static extractMediaTypes(permission: string, details: unknown): string[] {
     if (permission !== 'media') return [];
     const mediaDetails = details as Electron.MediaAccessPermissionRequest | undefined;
@@ -995,6 +1054,139 @@ export class PermissionManager {
     const found = info[permission];
     if (found) return { type: permission, ...found };
     return { type: permission, label: permission, icon: 'shield-alert' };
+  }
+
+  // ─── Approximate Location (IP Lookup) ────────────────────────────
+  //
+  // The web-content geolocation shim (web-content-preload.ts) asks for this
+  // after the system location provider reported POSITION_UNAVAILABLE, which
+  // is common on Linux. approximatePositionFor() is the one place the IP
+  // fallback runs: a setting that turns it off belongs there.
+
+  private static readonly IP_GEOLOCATION_SERVICES = [
+    {
+      url: 'https://ipapi.co/json/',
+      parse: (d: Record<string, unknown>) => ({
+        lat: d.latitude as number,
+        lon: d.longitude as number,
+      }),
+    },
+    {
+      url: 'https://ipwho.is/',
+      parse: (d: Record<string, unknown>) => ({
+        lat: d.latitude as number,
+        lon: d.longitude as number,
+      }),
+    },
+    {
+      url: 'https://freeipapi.com/api/json',
+      parse: (d: Record<string, unknown>) => ({
+        lat: d.latitude as number,
+        lon: d.longitude as number,
+      }),
+    },
+  ];
+
+  // How long one lookup service gets before the next is tried.
+  private static readonly IP_GEOLOCATION_SERVICE_TIMEOUT_MS = 5000;
+
+  // How long a site is given the position last looked up for it before it's
+  // looked up again, and how long a lookup that found none stands.
+  private static readonly IP_POSITION_REUSE_MS = 5 * 60 * 1000;
+  private static readonly IP_POSITION_RETRY_MS = 30 * 1000;
+
+  // Lookups are kept per session, then per site: a site is only ever given a
+  // position looked up for it, and private windows never share one with
+  // normal windows.
+  private static ipPositions = new WeakMap<
+    Electron.Session,
+    Map<string, { lookup: Promise<ApproximatePosition | null>; expiresAt: number }>
+  >();
+
+  private static async approximatePositionFor(
+    event: Electron.IpcMainInvokeEvent
+  ): Promise<IpGeolocationResult> {
+    const origin = PermissionManager.originWithLocation(event);
+    if (!origin) return { status: 'denied' };
+    const position = await PermissionManager.recentPositionByIp(event.sender.session, origin);
+    return position ? { status: 'ok', ...position } : { status: 'unavailable' };
+  }
+
+  // The origin of the page that sent the IPC, if it's a tab's page (its main
+  // frame, where the shim lives) and that origin may have its location now:
+  // allowed always, or allowed once and the tab still on that site. The
+  // origin is the one the browser holds for the frame; nothing the page sends
+  // is trusted.
+  private static originWithLocation(event: Electron.IpcMainInvokeEvent): string | null {
+    try {
+      const frame = event.senderFrame;
+      if (!frame || frame !== event.sender.mainFrame) return null;
+      if (!PermissionManager.findTabCallback?.(event.sender.id)) return null;
+      const origin = frame.origin;
+      if (!PermissionManager.isSecureOrigin(origin)) return null;
+      const state = PermissionManager.checkPermissionState(event.sender.id, origin, 'geolocation');
+      return state === 'granted' ? origin : null;
+    } catch {
+      // The frame went away while the request was on its way.
+      return null;
+    }
+  }
+
+  // The site's position from a lookup made for it in the last few minutes
+  // (or one under way), else from a new one.
+  private static recentPositionByIp(
+    ses: Electron.Session,
+    origin: string
+  ): Promise<ApproximatePosition | null> {
+    let bySite = PermissionManager.ipPositions.get(ses);
+    if (!bySite) {
+      bySite = new Map();
+      PermissionManager.ipPositions.set(ses, bySite);
+    }
+    const now = Date.now();
+    for (const [site, entry] of bySite) {
+      if (entry.expiresAt <= now) bySite.delete(site);
+    }
+    const recent = bySite.get(origin);
+    if (recent) return recent.lookup;
+
+    const entry = { lookup: PermissionManager.lookUpPositionByIp(ses), expiresAt: Infinity };
+    bySite.set(origin, entry);
+    entry.lookup.then((position) => {
+      entry.expiresAt =
+        Date.now() +
+        (position
+          ? PermissionManager.IP_POSITION_REUSE_MS
+          : PermissionManager.IP_POSITION_RETRY_MS);
+    });
+    return entry.lookup;
+  }
+
+  // Looks the position up in the tab's own session: over the same network
+  // settings as the tab's own traffic (Nav0's proxy too, wherever it's set on
+  // that session), and in memory only for a private window. No cookies are
+  // sent or stored, and nothing goes in the HTTP cache.
+  private static async lookUpPositionByIp(
+    ses: Electron.Session
+  ): Promise<ApproximatePosition | null> {
+    for (const svc of PermissionManager.IP_GEOLOCATION_SERVICES) {
+      try {
+        const resp = await ses.fetch(svc.url, {
+          credentials: 'omit',
+          cache: 'no-store',
+          signal: AbortSignal.timeout(PermissionManager.IP_GEOLOCATION_SERVICE_TIMEOUT_MS),
+        });
+        if (!resp.ok) continue;
+        const data = await resp.json();
+        const { lat, lon } = svc.parse(data);
+        if (typeof lat === 'number' && typeof lon === 'number' && !isNaN(lat) && !isNaN(lon)) {
+          return { latitude: lat, longitude: lon };
+        }
+      } catch {
+        continue;
+      }
+    }
+    return null;
   }
 
   // ─── IPC Listeners ───────────────────────────────────────────────
@@ -1064,45 +1256,10 @@ export class PermissionManager {
       }
     );
 
-    ipcMain.handle('get-ip-geolocation', async () => {
-      const services = [
-        {
-          url: 'https://ipapi.co/json/',
-          parse: (d: Record<string, unknown>) => ({
-            lat: d.latitude as number,
-            lon: d.longitude as number,
-          }),
-        },
-        {
-          url: 'https://ipwho.is/',
-          parse: (d: Record<string, unknown>) => ({
-            lat: d.latitude as number,
-            lon: d.longitude as number,
-          }),
-        },
-        {
-          url: 'https://freeipapi.com/api/json',
-          parse: (d: Record<string, unknown>) => ({
-            lat: d.latitude as number,
-            lon: d.longitude as number,
-          }),
-        },
-      ];
-      for (const svc of services) {
-        try {
-          const resp = await net.fetch(svc.url);
-          if (!resp.ok) continue;
-          const data = await resp.json();
-          const { lat, lon } = svc.parse(data);
-          if (typeof lat === 'number' && typeof lon === 'number' && !isNaN(lat) && !isNaN(lon)) {
-            return { latitude: lat, longitude: lon };
-          }
-        } catch {
-          continue;
-        }
-      }
-      return null;
-    });
+    ipcMain.handle(
+      RendererToMainEventsForBrowserIPC.WEB_CONTENT_IP_GEOLOCATION,
+      (event: Electron.IpcMainInvokeEvent) => PermissionManager.approximatePositionFor(event)
+    );
 
     ipcMain.handle(
       'web-share',
