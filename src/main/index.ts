@@ -148,10 +148,10 @@ async function openCLIRequestedWindow(args: CLIArgs): Promise<void> {
   AppWindowManager.activateWindow(window.id);
 }
 
-// Save session state before quit (must run before downloads/settings cleanup)
+// Save session state before quit (must run before downloads/settings cleanup).
+// On Windows and Linux the last window has already closed and saved it.
 app.on('before-quit', () => {
-  SessionManager.stopPeriodicSave();
-  SessionManager.saveCurrentSession();
+  SessionManager.saveOnQuit();
 });
 
 // Pause all in-progress downloads before quitting so they can be resumed later

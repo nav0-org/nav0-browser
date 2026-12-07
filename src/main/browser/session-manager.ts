@@ -5,11 +5,20 @@ import {
   SessionWindowRecord,
 } from '../../constants/app-constants';
 import { DataStoreManager } from '../database/data-store-manager';
+import { AppWindow } from './app-window';
 import { AppWindowManager } from './app-window-manager';
 
+// The session is the normal (never private) windows and their tabs, saved
+// every 60 s, when the app starts quitting, and when the last normal window
+// closes. Only a normal window that is open can change it: with none open, the
+// one saved as the last of them closed stays until a normal window opens again.
 export abstract class SessionManager {
   private static periodicSaveTimer: ReturnType<typeof setInterval> | null = null;
   private static readonly PERIODIC_SAVE_INTERVAL_MS = 60 * 1000; // 60 seconds
+  // Set when the app starts quitting (before-quit). The session saved then is
+  // the one to restore: the windows closing one by one as the app quits
+  // mustn't replace it with fewer windows, or with none.
+  private static isQuitting = false;
 
   public static startPeriodicSave(): void {
     if (SessionManager.periodicSaveTimer) return;
@@ -25,13 +34,43 @@ export abstract class SessionManager {
     }
   }
 
+  // before-quit. On macOS (Cmd+Q) the windows are still open here; on
+  // Windows and Linux the app quits once the last window has closed, so there
+  // are none left and the session saved as it closed stays.
+  public static saveOnQuit(): void {
+    SessionManager.stopPeriodicSave();
+    if (SessionManager.isQuitting) return;
+    SessionManager.isQuitting = true;
+    SessionManager.saveCurrentSession();
+  }
+
+  // A window's 'close', before its tabs are torn down. Closing the last normal
+  // window is how the app quits on Windows and Linux, and on macOS the app can
+  // be quit later with no window open: either way its tabs must be saved now.
+  // A window closed by closing its last tab has none, so the session is saved
+  // empty and nothing is restored from it.
+  public static saveOnWindowClose(closing: AppWindow): void {
+    if (SessionManager.isQuitting || closing.isPrivate) return;
+    const anotherNormalWindowOpen = AppWindowManager.getWindows().some(
+      (win) => win !== closing && !win.isPrivate && !win.getBrowserWindowInstance()?.isDestroyed()
+    );
+    if (anotherNormalWindowOpen) return;
+    SessionManager.saveWindows([closing]);
+  }
+
   public static saveCurrentSession(): void {
-    const windows = AppWindowManager.getWindows();
+    const normalWindows = AppWindowManager.getWindows().filter(
+      (win) => !win.isPrivate && !win.getBrowserWindowInstance()?.isDestroyed()
+    );
+    // No normal window open: keep the session saved as the last one closed.
+    if (normalWindows.length === 0) return;
+    SessionManager.saveWindows(normalWindows);
+  }
+
+  private static saveWindows(windows: AppWindow[]): void {
     const sessionWindows: SessionWindowRecord[] = [];
 
     for (const win of windows) {
-      if (win.isPrivate) continue;
-
       const tabs = win.getTabs();
       const activeTabId = win.getActiveTabId();
 

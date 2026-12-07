@@ -176,6 +176,9 @@ export abstract class AppWindowManager {
       });
       browserWindow.on('close', () => {
         AppWindowManager.recordWindowTabs(window);
+        // While its tabs are still there: the last normal window saves the
+        // session as it closes (see SessionManager.saveOnWindowClose()).
+        SessionManager.saveOnWindowClose(window);
         // Tear down every tab's WebContentsView before the BrowserWindow is
         // destroyed. Inactive tabs' views are orphaned (not children of
         // contentView) and would otherwise keep running — playing audio,
