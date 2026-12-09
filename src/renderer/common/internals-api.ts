@@ -280,7 +280,12 @@ declare global {
         }) => void
       ) => void;
       onDownloadProgress: (
-        callback: (data: { downloadId: string; receivedBytes: number; totalBytes: number }) => void
+        callback: (data: {
+          downloadId: string;
+          dbRecordId: string;
+          receivedBytes: number;
+          totalBytes: number;
+        }) => void
       ) => void;
       onDownloadCompleted: (
         callback: (data: {
@@ -291,10 +296,10 @@ declare global {
         }) => void
       ) => void;
       onDownloadPaused: (
-        callback: (data: { downloadId: string; fileName: string }) => void
+        callback: (data: { downloadId: string; dbRecordId: string; fileName: string }) => void
       ) => void;
       onDownloadResumed: (
-        callback: (data: { downloadId: string; fileName: string }) => void
+        callback: (data: { downloadId: string; dbRecordId: string; fileName: string }) => void
       ) => void;
       onReaderModeAvailabilityChanged: (
         callback: (data: { id: string; isEligible: boolean }) => void

@@ -1207,6 +1207,7 @@ export class Tab {
         );
         const progressData = {
           downloadId,
+          dbRecordId,
           receivedBytes: item.getReceivedBytes(),
           totalBytes: item.getTotalBytes(),
         };

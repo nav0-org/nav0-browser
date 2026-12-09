@@ -44,17 +44,19 @@ let selectedTypeFilter = 'all';
 let selectedItemId: string | null = null;
 let allLoadedItems: DownloadRecord[] = [];
 
-// Track active downloads by fileName
-const activeDownloads: Map<
-  string,
-  {
-    receivedBytes: number;
-    totalBytes: number;
-    downloadId: string;
-    dbRecordId: string;
-    state: string;
-  }
-> = new Map();
+// Downloads running in this session (or paused in it), keyed by their record
+// id, which is also each row's data-record-id. Never key them by file name:
+// two downloads can carry the same one (a file downloaded again after the
+// first was moved away, or two started at once), and then one row's progress,
+// pause and cancel would land on the other.
+interface ActiveDownload {
+  // Main's id for the live download, for pause / resume / cancel.
+  downloadId: string;
+  receivedBytes: number;
+  totalBytes: number;
+  state: string;
+}
+const activeDownloads: Map<string, ActiveDownload> = new Map();
 
 const getDisplayType = (item: DownloadRecord): string => {
   return getDisplayTypeFromExtension(item.fileExtension);
@@ -91,11 +93,10 @@ document.addEventListener('DOMContentLoaded', async () => {
   // Seed activeDownloads with any downloads already in progress
   const inProgress = await window.BrowserAPI.fetchActiveDownloads();
   for (const d of inProgress) {
-    activeDownloads.set(d.fileName, {
+    activeDownloads.set(d.dbRecordId, {
+      downloadId: d.downloadId,
       receivedBytes: d.receivedBytes,
       totalBytes: d.totalBytes,
-      downloadId: d.downloadId,
-      dbRecordId: d.dbRecordId,
       state: d.state,
     });
   }
@@ -137,73 +138,66 @@ document.addEventListener('DOMContentLoaded', async () => {
   // ---- Download lifecycle events ----
 
   window.BrowserAPI.onDownloadStarted((data) => {
-    activeDownloads.set(data.fileName, {
+    activeDownloads.set(data.dbRecordId, {
+      downloadId: data.downloadId,
       receivedBytes: 0,
       totalBytes: data.totalBytes,
-      downloadId: data.downloadId,
-      dbRecordId: data.dbRecordId,
       state: 'progressing',
     });
     resetAndReload();
   });
 
   window.BrowserAPI.onDownloadProgress((data) => {
-    let matched = false;
-    for (const [fileName, info] of activeDownloads) {
-      if (data.downloadId.endsWith(fileName)) {
-        info.receivedBytes = data.receivedBytes;
-        info.totalBytes = data.totalBytes;
-        updateRowProgress(fileName);
-        matched = true;
-        break;
-      }
+    const info = activeDownloads.get(data.dbRecordId);
+    if (info) {
+      info.receivedBytes = data.receivedBytes;
+      info.totalBytes = data.totalBytes;
+    } else {
+      // Started before this page was listening: its row may be drawn
+      // finished, and updateRowProgress draws it running.
+      activeDownloads.set(data.dbRecordId, {
+        downloadId: data.downloadId,
+        receivedBytes: data.receivedBytes,
+        totalBytes: data.totalBytes,
+        state: 'progressing',
+      });
     }
-    if (!matched) {
-      const rows = downloadsListElement.querySelectorAll('.download-item[data-file-name]');
-      for (const row of rows) {
-        const fileName = (row as HTMLElement).dataset.fileName;
-        if (fileName && data.downloadId.endsWith(fileName)) {
-          activeDownloads.set(fileName, {
-            receivedBytes: data.receivedBytes,
-            totalBytes: data.totalBytes,
-            downloadId: data.downloadId,
-            dbRecordId: '',
-            state: 'progressing',
-          });
-          updateRowProgress(fileName);
-          break;
-        }
-      }
-    }
+    updateRowProgress(data.dbRecordId);
   });
 
   window.BrowserAPI.onDownloadCompleted((data) => {
-    const info = activeDownloads.get(data.fileName);
-    activeDownloads.delete(data.fileName);
+    const info = activeDownloads.get(data.dbRecordId);
+    activeDownloads.delete(data.dbRecordId);
     if (data.state === 'cancelled') {
-      findRow(data.fileName)?.closest('.download-item-wrapper')?.remove();
+      // A cancelled download leaves the list, as it does on the next load.
+      const item = findItem(data.dbRecordId);
+      if (item) removeItemFromList(item);
       return;
     }
     // Draw the row finished: host · path, its size, no bar. Like the main
     // process, fill in a size the server never sent from the bytes received.
-    const item = findItem(data.fileName);
+    const item = findItem(data.dbRecordId);
     if (item && data.state === 'completed') {
       item.status = 'completed';
       if (!item.fileSize && info) item.fileSize = info.receivedBytes;
     }
-    rebuildRow(data.fileName);
+    rebuildRow(data.dbRecordId);
   });
 
+  // Pause and resume reach every window, private or not: act only on a
+  // download this page already tracks.
   window.BrowserAPI.onDownloadPaused((data) => {
-    const info = activeDownloads.get(data.fileName);
-    if (info) info.state = 'paused';
-    setRowPaused(data.fileName, true);
+    const info = activeDownloads.get(data.dbRecordId);
+    if (!info) return;
+    info.state = 'paused';
+    setRowPaused(data.dbRecordId, true);
   });
 
   window.BrowserAPI.onDownloadResumed((data) => {
-    const info = activeDownloads.get(data.fileName);
-    if (info) info.state = 'progressing';
-    setRowPaused(data.fileName, false);
+    const info = activeDownloads.get(data.dbRecordId);
+    if (!info) return;
+    info.state = 'progressing';
+    setRowPaused(data.dbRecordId, false);
   });
 });
 
@@ -457,7 +451,7 @@ const updateStorageGauge = (): void => {
   const total = Object.values(byGroup).reduce((a, b) => a + b, 0);
   const sortedGroups = Object.entries(byGroup).sort((a, b) => b[1] - a[1]);
   const pausedCount = allLoadedItems.filter(
-    (d) => d.status === 'paused' || activeDownloads.get(d.fileName)?.state === 'paused'
+    (d) => d.status === 'paused' || activeDownloads.get(d.id)?.state === 'paused'
   ).length;
   const fileWord = allLoadedItems.length === 1 ? 'file' : 'files';
 
@@ -517,7 +511,7 @@ interface LiveProgress {
 }
 
 const getLiveProgress = (item: DownloadRecord): LiveProgress | null => {
-  const info = activeDownloads.get(item.fileName);
+  const info = activeDownloads.get(item.id);
   if (info) {
     return {
       receivedBytes: info.receivedBytes,
@@ -563,11 +557,27 @@ const progressBarWidth = (live: LiveProgress): string =>
 const pauseResumeIconHtml = (paused: boolean): string =>
   `<i data-lucide="${paused ? 'play' : 'pause'}" width="14" height="14"></i>`;
 
-const findRow = (fileName: string): HTMLElement | null =>
-  downloadsListElement.querySelector(`.download-item[data-file-name="${CSS.escape(fileName)}"]`);
+// Rows and records are found by record id: file names can repeat.
+const findRow = (recordId: string): HTMLElement | null =>
+  downloadsListElement.querySelector(`.download-item[data-record-id="${CSS.escape(recordId)}"]`);
 
-const findItem = (fileName: string): DownloadRecord | undefined =>
-  allLoadedItems.find((d) => d.fileName === fileName);
+const findItem = (recordId: string): DownloadRecord | undefined =>
+  allLoadedItems.find((d) => d.id === recordId);
+
+// Takes a record's row out of the list and out of the counts: after Remove,
+// and when its download is cancelled.
+const removeItemFromList = (item: DownloadRecord): void => {
+  if (selectedItemId === item.id) selectedItemId = null;
+  findRow(item.id)?.closest('.download-item-wrapper')?.remove();
+  const index = allLoadedItems.indexOf(item);
+  if (index !== -1) allLoadedItems.splice(index, 1);
+  if (allLoadedItems.length === 0) {
+    noDownloads.hidden = false;
+    deleteAllBtn.hidden = true;
+  }
+  updateStorageGauge();
+  renderTypeFilters();
+};
 
 // One row and the wrapper its detail panel opens in. A running or paused
 // download keeps every column a finished one has: the badge, and the size
@@ -576,7 +586,7 @@ const findItem = (fileName: string): DownloadRecord | undefined =>
 const buildDownloadRow = (item: DownloadRecord): HTMLElement => {
   const displayType = getDisplayType(item);
   const live = getLiveProgress(item);
-  const isActive = activeDownloads.has(item.fileName);
+  const isActive = activeDownloads.has(item.id);
 
   const wrapper = document.createElement('div');
   wrapper.className = 'download-item-wrapper';
@@ -585,7 +595,6 @@ const buildDownloadRow = (item: DownloadRecord): HTMLElement => {
 
   const downloadItem = document.createElement('div');
   downloadItem.className = 'list-row download-item';
-  downloadItem.dataset.fileName = item.fileName;
   downloadItem.dataset.recordId = item.id;
   if (live) {
     downloadItem.classList.add('downloading');
@@ -667,14 +676,14 @@ const buildDownloadRow = (item: DownloadRecord): HTMLElement => {
   // Row click → toggle detail panel (only for completed downloads)
   downloadItem.addEventListener('click', (e) => {
     if ((e.target as HTMLElement).closest('.list-row-action')) return;
-    if (activeDownloads.has(item.fileName) || item.status === 'paused') return;
+    if (activeDownloads.has(item.id) || item.status === 'paused') return;
     toggleDetailPanel(item, wrapper, sourceHost);
   });
 
   // Pause or resume (in-session)
   downloadItem.querySelector('.pause-resume-btn')?.addEventListener('click', (e) => {
     e.stopPropagation();
-    const info = activeDownloads.get(item.fileName);
+    const info = activeDownloads.get(item.id);
     if (!info) return;
     if (info.state === 'paused') {
       window.BrowserAPI.resumeDownload(info.downloadId, window.BrowserAPI.appWindowId);
@@ -693,7 +702,7 @@ const buildDownloadRow = (item: DownloadRecord): HTMLElement => {
   // Cancel button
   downloadItem.querySelector('.cancel-btn')?.addEventListener('click', (e) => {
     e.stopPropagation();
-    const info = activeDownloads.get(item.fileName);
+    const info = activeDownloads.get(item.id);
     if (info) window.BrowserAPI.cancelDownload(info.downloadId, window.BrowserAPI.appWindowId);
   });
 
@@ -702,18 +711,7 @@ const buildDownloadRow = (item: DownloadRecord): HTMLElement => {
     downloadItem.querySelector('.delete-button')?.addEventListener('click', async (e: Event) => {
       e.stopPropagation();
       await window.BrowserAPI.removeDownload(window.BrowserAPI.appWindowId, item.id);
-      // Remove detail panel if open
-      if (selectedItemId === item.id) {
-        selectedItemId = null;
-      }
-      wrapper.remove();
-      allLoadedItems.splice(allLoadedItems.indexOf(item), 1);
-      if (allLoadedItems.length === 0) {
-        noDownloads.hidden = false;
-        deleteAllBtn.hidden = true;
-      }
-      updateStorageGauge();
-      renderTypeFilters();
+      removeItemFromList(item);
     });
   }
 
@@ -729,9 +727,9 @@ const appendDownloadItems = (items: DownloadRecord[]): void => {
 // Draws a row again from its record and activeDownloads, when a download
 // finishes or a row that was drawn finished turns out to be running. It
 // keeps the row's place in the list and whether the type filter hides it.
-const rebuildRow = (fileName: string): void => {
-  const wrapper = findRow(fileName)?.closest('.download-item-wrapper') as HTMLElement | null;
-  const item = findItem(fileName);
+const rebuildRow = (recordId: string): void => {
+  const wrapper = findRow(recordId)?.closest('.download-item-wrapper') as HTMLElement | null;
+  const item = findItem(recordId);
   if (!wrapper || !item) return;
   const next = buildDownloadRow(item);
   next.hidden = wrapper.hidden;
@@ -840,9 +838,9 @@ const toggleDetailPanel = (
 
 // A progress event: move the bar and update the readout and the size in
 // place, so nothing under the pointer is replaced.
-const updateRowProgress = (fileName: string): void => {
-  const row = findRow(fileName);
-  const item = findItem(fileName);
+const updateRowProgress = (recordId: string): void => {
+  const row = findRow(recordId);
+  const item = findItem(recordId);
   const live = item ? getLiveProgress(item) : null;
   if (!row || !live) return;
 
@@ -850,7 +848,7 @@ const updateRowProgress = (fileName: string): void => {
   const readout = row.querySelector('.download-readout');
   if (!fill || !readout) {
     // Drawn as finished before this session knew it was running.
-    rebuildRow(fileName);
+    rebuildRow(recordId);
     return;
   }
   fill.style.width = progressBarWidth(live);
@@ -863,9 +861,9 @@ const updateRowProgress = (fileName: string): void => {
 // Paused or resumed: the .paused class greys the bar (CSS), the readout leads
 // with "Paused" or the percentage, and the same button swaps its icon, so it
 // keeps keyboard focus.
-const setRowPaused = (fileName: string, paused: boolean): void => {
-  const row = findRow(fileName);
-  const item = findItem(fileName);
+const setRowPaused = (recordId: string, paused: boolean): void => {
+  const row = findRow(recordId);
+  const item = findItem(recordId);
   const live = item ? getLiveProgress(item) : null;
   if (!row || !live) return;
 

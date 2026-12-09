@@ -679,7 +679,12 @@ export function init() {
       );
     },
     onDownloadProgress: (
-      callback: (data: { downloadId: string; receivedBytes: number; totalBytes: number }) => void
+      callback: (data: {
+        downloadId: string;
+        dbRecordId: string;
+        receivedBytes: number;
+        totalBytes: number;
+      }) => void
     ) => {
       ipcRenderer.on(MainToRendererEventsForBrowserIPC.DOWNLOAD_PROGRESS, (_event, data) =>
         callback(data)
@@ -697,12 +702,16 @@ export function init() {
         callback(data)
       );
     },
-    onDownloadPaused: (callback: (data: { downloadId: string; fileName: string }) => void) => {
+    onDownloadPaused: (
+      callback: (data: { downloadId: string; dbRecordId: string; fileName: string }) => void
+    ) => {
       ipcRenderer.on(MainToRendererEventsForBrowserIPC.DOWNLOAD_PAUSED, (_event, data) =>
         callback(data)
       );
     },
-    onDownloadResumed: (callback: (data: { downloadId: string; fileName: string }) => void) => {
+    onDownloadResumed: (
+      callback: (data: { downloadId: string; dbRecordId: string; fileName: string }) => void
+    ) => {
       ipcRenderer.on(MainToRendererEventsForBrowserIPC.DOWNLOAD_RESUMED, (_event, data) =>
         callback(data)
       );

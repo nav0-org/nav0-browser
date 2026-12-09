@@ -325,6 +325,7 @@ export abstract class DownloadManager {
             // Broadcast paused state
             DownloadManager.broadcastToAll(MainToRendererEventsForBrowserIPC.DOWNLOAD_PAUSED, {
               downloadId,
+              dbRecordId: entry.dbRecordId,
               fileName: entry.fileName,
             });
           }
@@ -346,6 +347,7 @@ export abstract class DownloadManager {
               DownloadManager.updateRecordStatus(entry.isPrivate, entry.dbRecordId, 'in_progress');
               DownloadManager.broadcastToAll(MainToRendererEventsForBrowserIPC.DOWNLOAD_RESUMED, {
                 downloadId,
+                dbRecordId: entry.dbRecordId,
                 fileName: entry.fileName,
               });
             }
